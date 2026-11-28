@@ -15,6 +15,7 @@ class ActiveSessionsNotifier extends StateNotifier<Set<String>> {
   final Map<String, Timer> _timers = {};
   final Map<String, String?> _agentForSession = {};
   String? _latest;
+  bool _disposed = false;
 
   ActiveSessionsNotifier() : super(const {});
 
@@ -32,6 +33,9 @@ class ActiveSessionsNotifier extends StateNotifier<Set<String>> {
     // Keep active for 60s without updates; explicit markInactive() from
     // ChatNotifier (when isBusy→false) will clear it sooner on completion.
     _timers[sessionId] = Timer(const Duration(seconds: 60), () {
+      // A timer can already be queued when dispose() cancels it. StateNotifier
+      // rejects writes after disposal, so make the callback inert in that case.
+      if (_disposed || !mounted) return;
       final next = Set<String>.from(state)..remove(sessionId);
       _timers.remove(sessionId);
       _agentForSession.remove(sessionId);
@@ -62,6 +66,8 @@ class ActiveSessionsNotifier extends StateNotifier<Set<String>> {
 
   @override
   void dispose() {
+    // Invalidate queued callbacks before cancelling their timers.
+    _disposed = true;
     for (final t in _timers.values) {
       t.cancel();
     }
@@ -211,14 +217,11 @@ class SessionListNotifier extends StateNotifier<AsyncValue<List<AcpSession>>> {
     );
   }
 
-  Future<File> _deletedIdsFile() async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File(p.join(dir.path, 'deleted_sessions.json'));
-  }
-
-  Future<Set<String>> _loadDeletedIdsFromFile() async {
+  // Import the legacy file once; SharedPreferences is the canonical store.
+  Future<Set<String>> _loadLegacyDeletedIds() async {
     try {
-      final file = await _deletedIdsFile();
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File(p.join(dir.path, 'deleted_sessions.json'));
       if (!await file.exists()) return {};
       final raw = await file.readAsString();
       final list = jsonDecode(raw) as List<dynamic>;
@@ -228,28 +231,15 @@ class SessionListNotifier extends StateNotifier<AsyncValue<List<AcpSession>>> {
     }
   }
 
-  Future<void> _saveDeletedIdsToFile(Set<String> ids) async {
-    try {
-      final file = await _deletedIdsFile();
-      await file.writeAsString(jsonEncode(ids.toList()));
-    } catch (e) {
-      debugPrint('[session_list] file save failed: $e');
-    }
-  }
-
   Future<void> _ensureDeletedIds() async {
     if (!_deletedIdsLoaded) {
       final prefs = await _ref.read(preferencesServiceProvider.future);
       final prefsIds = prefs.getDeletedSessionIds().toSet();
-      final fileIds = await _loadDeletedIdsFromFile();
-      _deletedIds = {...prefsIds, ...fileIds};
-      // Backfill file from prefs if needed.
-      if (prefsIds.isNotEmpty && fileIds.isEmpty) {
-        await _saveDeletedIdsToFile(_deletedIds);
-      } else if (fileIds.isNotEmpty && prefsIds.isEmpty) {
-        try {
-          await prefs.setDeletedSessionIds(_deletedIds.toList());
-        } catch (_) {}
+      final legacyIds = await _loadLegacyDeletedIds();
+      _deletedIds = {...prefsIds, ...legacyIds};
+      // One-time migration: merge legacy file entries into the canonical store.
+      if (legacyIds.difference(prefsIds).isNotEmpty) {
+        await prefs.setDeletedSessionIds(_deletedIds.toList());
       }
       _deletedIdsLoaded = true;
       debugPrint('[session_list] _ensureDeletedIds loaded ${_deletedIds.length} ids');
@@ -591,7 +581,6 @@ class SessionListNotifier extends StateNotifier<AsyncValue<List<AcpSession>>> {
     } catch (e) {
       debugPrint('[session_list] prefs setDeleted failed: $e');
     }
-    await _saveDeletedIdsToFile(_deletedIds);
     debugPrint('[session_list] deleted $id, _deletedIds=$_deletedIds');
     state.whenData((sessions) {
       state = AsyncValue.data(sessions.where((s) => s.id != id).toList());

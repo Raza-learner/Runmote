@@ -170,6 +170,8 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
   final _agentCapabilities = <String, AgentCapabilities>{};
   final _agentInfos = <String, AgentInfo>{};
   bool _isConnectingToken = false;
+  // Invalidates callbacks from sockets that have been replaced or closed.
+  int _socketGeneration = 0;
 
   ConnectionNotifier(this._ref) : super(const AcpConnection());
 
@@ -303,6 +305,7 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
       await channel.ready;
 
       state = state.copyWith(channel: channel);
+      final socketGeneration = ++_socketGeneration;
       _reconnectAttempts = 0;
       _daemonDisconnected = false;
 
@@ -318,8 +321,8 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
 
       _sub = channel.stream.listen(
         (data) => _handleMessage(data, pairId, pairCompleter),
-        onError: (e) => _onDisconnected('Connection error: $e'),
-        onDone: () => _onDisconnected('Connection closed'),
+        onError: (e) => _onSocketDisconnected(socketGeneration, 'Connection error: $e'),
+        onDone: () => _onSocketDisconnected(socketGeneration, 'Connection closed'),
         cancelOnError: false,
       );
 
@@ -404,6 +407,7 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
       );
 
       state = state.copyWith(channel: channel, token: token);
+      final socketGeneration = ++_socketGeneration;
       _reconnectAttempts = 0;
       _daemonDisconnected = false;
 
@@ -418,8 +422,8 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
 
       _sub = channel.stream.listen(
         (data) => _handleTokenAuth(data, authId, authCompleter),
-        onError: (e) => _onDisconnected('Connection error: $e'),
-        onDone: () => _onDisconnected('Connection closed'),
+        onError: (e) => _onSocketDisconnected(socketGeneration, 'Connection error: $e'),
+        onDone: () => _onSocketDisconnected(socketGeneration, 'Connection closed'),
         cancelOnError: false,
       );
 
@@ -879,8 +883,18 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
     );
   }
 
+  void _onSocketDisconnected(int generation, String reason) {
+    if (generation != _socketGeneration) {
+      debugPrint('[RUNMOTE] ignoring disconnect from stale socket generation=$generation');
+      return;
+    }
+    _onDisconnected(reason);
+  }
+
   void _onDisconnected(String reason) {
     debugPrint('[RUNMOTE] _onDisconnected: reason="$reason", prevState=${state.state.runtimeType}, _daemonDisconnected=$_daemonDisconnected');
+    // Make any remaining callbacks from this socket inert before cancelling it.
+    _socketGeneration++;
     _stopPing();
     _sub?.cancel();
     _sub = null;
@@ -997,6 +1011,7 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
   }
 
   Future<void> disconnect() async {
+    _socketGeneration++;
     _stopPing();
     _reconnectTimer?.cancel();
     _sub?.cancel();
@@ -1009,6 +1024,7 @@ class ConnectionNotifier extends StateNotifier<AcpConnection> {
 
   @override
   void dispose() {
+    _socketGeneration++;
     _stopPing();
     _sub?.cancel();
     _reconnectTimer?.cancel();

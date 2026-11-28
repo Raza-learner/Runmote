@@ -29,7 +29,9 @@ class _FakeSink implements WebSocketSink {
   Future<void> close([int? code, String? reason]) => Future.value();
 }
 
-class _FakeChannel with StreamChannelMixin<dynamic> implements WebSocketChannel {
+class _FakeChannel
+    with StreamChannelMixin<dynamic>
+    implements WebSocketChannel {
   @override
   int? get closeCode => null;
   @override
@@ -115,17 +117,19 @@ void main() {
   });
 
   ProviderContainer createContainer({bool noopSessionList = false}) {
-    return ProviderContainer(overrides: [
-      databaseProvider.overrideWith((ref) => db),
-      connectionProvider.overrideWith((ref) {
-        return MockConnectionNotifier(ref);
-      }),
-      // Prompt responses trigger a background session-list refresh (5s
-      // timeout); neutralize it in tests that inject prompt responses so
-      // no timers/state writes outlive the container.
-      if (noopSessionList)
-        sessionListProvider.overrideWith((ref) => _NoopSessionList(ref)),
-    ]);
+    return ProviderContainer(
+      overrides: [
+        databaseProvider.overrideWith((ref) => db),
+        connectionProvider.overrideWith((ref) {
+          return MockConnectionNotifier(ref);
+        }),
+        // Prompt responses trigger a background session-list refresh (5s
+        // timeout); neutralize it in tests that inject prompt responses so
+        // no timers/state writes outlive the container.
+        if (noopSessionList)
+          sessionListProvider.overrideWith((ref) => _NoopSessionList(ref)),
+      ],
+    );
   }
 
   group('ChatNotifier', () {
@@ -145,6 +149,64 @@ void main() {
       expect(state.hasValue, isTrue);
       expect(state.valueOrNull!.messages, isEmpty);
 
+      container.dispose();
+    });
+
+    test(
+      'agent load failure leaves local chat usable with retry status',
+      () async {
+        final container = createContainer();
+        container.read(activeSessionsProvider);
+        container.read(chatProvider(('test-session', '/home')));
+        await Future.delayed(const Duration(milliseconds: 100));
+
+        var chat = container
+            .read(chatProvider(('test-session', '/home')))
+            .valueOrNull!;
+        expect(chat.isLoadingAgent, isTrue);
+        expect(chat.messages, isEmpty);
+
+        final mock =
+            container.read(connectionProvider.notifier)
+                as MockConnectionNotifier;
+        mock.injectMessage({
+          'id': 101,
+          'error': {'message': 'unavailable'},
+        });
+        await Future.delayed(Duration.zero);
+
+        chat = container
+            .read(chatProvider(('test-session', '/home')))
+            .valueOrNull!;
+        expect(chat.isLoadingAgent, isFalse);
+        expect(chat.agentLoadError, isNotNull);
+        container.dispose();
+      },
+    );
+
+    test('opens with more than five saved messages', () async {
+      for (var i = 0; i < 8; i++) {
+        await db.saveMessage(
+          id: 'saved-$i',
+          sessionId: 'test-session',
+          role: 'user',
+          content: 'Message $i',
+          isStreaming: false,
+          createdAt: 1000 + i,
+        );
+      }
+      final container = createContainer();
+      container.read(activeSessionsProvider);
+      container.read(chatProvider(('test-session', '/home')));
+      await Future.delayed(const Duration(milliseconds: 100));
+
+      final messages = container
+          .read(chatProvider(('test-session', '/home')))
+          .valueOrNull!
+          .messages;
+      expect(messages.length, 8);
+      expect(messages.first.content, 'Message 0');
+      expect(messages.last.content, 'Message 7');
       container.dispose();
     });
 
@@ -177,8 +239,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.injectMessage({
         'result': {
           'sessionId': 'test-session',
@@ -215,8 +277,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       // Inject configOptions with a different sessionId — must be ignored
       mock.injectMessage({
         'result': {
@@ -255,8 +317,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.injectMessage({
         'id': 9999,
         'result': {
@@ -283,51 +345,54 @@ void main() {
       container.dispose();
     });
 
-    test('applies sessionId-less configOptions from own load response',
-        () async {
-      // Agents may omit sessionId from new/load results; as long as the
-      // response answers OUR pending load request it belongs to us.
-      final container = createContainer();
-      container.read(activeSessionsProvider);
-      container.read(chatProvider(('test-session', '/home')));
+    test(
+      'applies sessionId-less configOptions from own load response',
+      () async {
+        // Agents may omit sessionId from new/load results; as long as the
+        // response answers OUR pending load request it belongs to us.
+        final container = createContainer();
+        container.read(activeSessionsProvider);
+        container.read(chatProvider(('test-session', '/home')));
 
-      await Future.delayed(const Duration(milliseconds: 100));
+        await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
-      // Mock loadSession() returns 101 for the first call, which the
-      // ChatNotifier issues on construction and tracks as pending.
-      mock.injectMessage({
-        'id': 101,
-        'result': {
-          'configOptions': [
-            {
-              'id': 'model',
-              'name': 'Model',
-              'category': 'model',
-              'currentValue': 'own-model',
-              'options': [
-                {'value': 'own-model', 'name': 'Own Model'},
-              ],
-            },
-          ],
-        },
-      });
+        final mock =
+            container.read(connectionProvider.notifier)
+                as MockConnectionNotifier;
+        // Mock loadSession() returns 101 for the first call, which the
+        // ChatNotifier issues on construction and tracks as pending.
+        mock.injectMessage({
+          'id': 101,
+          'result': {
+            'configOptions': [
+              {
+                'id': 'model',
+                'name': 'Model',
+                'category': 'model',
+                'currentValue': 'own-model',
+                'options': [
+                  {'value': 'own-model', 'name': 'Own Model'},
+                ],
+              },
+            ],
+          },
+        });
 
-      await Future.delayed(const Duration(milliseconds: 100));
+        await Future.delayed(const Duration(milliseconds: 100));
 
-      final state = container.read(chatProvider(('test-session', '/home')));
-      expect(state.valueOrNull!.configOptions.length, 1);
-      expect(state.valueOrNull!.currentModel, 'own-model');
+        final state = container.read(chatProvider(('test-session', '/home')));
+        expect(state.valueOrNull!.configOptions.length, 1);
+        expect(state.valueOrNull!.currentModel, 'own-model');
 
-      container.dispose();
-    });
+        container.dispose();
+      },
+    );
 
     test('persists model choice and reapplies it on fresh configs', () async {
       final container = createContainer();
       container.read(activeSessionsProvider);
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.state = mock.state.copyWith(selectedAgentId: 'cursor');
       final notifier = container.read(
         chatProvider(('test-session', '/home')).notifier,
@@ -336,22 +401,22 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 100));
 
       Map<String, dynamic> modelResult(String current) => {
-            'result': {
-              'sessionId': 'test-session',
-              'configOptions': [
-                {
-                  'id': 'model',
-                  'name': 'Model',
-                  'category': 'model',
-                  'currentValue': current,
-                  'options': [
-                    {'value': 'cursor-default', 'name': 'Default'},
-                    {'value': 'my-model', 'name': 'My Model'},
-                  ],
-                },
+        'result': {
+          'sessionId': 'test-session',
+          'configOptions': [
+            {
+              'id': 'model',
+              'name': 'Model',
+              'category': 'model',
+              'currentValue': current,
+              'options': [
+                {'value': 'cursor-default', 'name': 'Default'},
+                {'value': 'my-model', 'name': 'My Model'},
               ],
             },
-          };
+          ],
+        },
+      };
 
       mock.injectMessage(modelResult('cursor-default'));
       await Future.delayed(const Duration(milliseconds: 100));
@@ -405,8 +470,9 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 200));
 
       expect(
-        mock.sentMessages
-            .where((m) => m['method'] == 'session/set_config_option'),
+        mock.sentMessages.where(
+          (m) => m['method'] == 'session/set_config_option',
+        ),
         isEmpty,
       );
       expect(
@@ -438,8 +504,8 @@ void main() {
         isTrue,
       );
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.sentMessages.clear();
       await notifier.cancelResponse();
 
@@ -447,10 +513,7 @@ void main() {
         (m) => m['method'] == 'session/cancel',
       );
       expect(cancel, isNotEmpty);
-      expect(
-        (cancel.first['params'] as Map)['sessionId'],
-        'test-session',
-      );
+      expect((cancel.first['params'] as Map)['sessionId'], 'test-session');
       expect(
         container
             .read(chatProvider(('test-session', '/home')))
@@ -471,8 +534,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.injectMessage({
         'method': 'session/update',
         'params': {
@@ -508,8 +571,10 @@ void main() {
 
       // No prompt left the phone — answered from accumulated usage data.
       expect(mock.sentPrompts, isEmpty);
-      final messages =
-          container.read(chatProvider(('test-session', '/home'))).valueOrNull!.messages;
+      final messages = container
+          .read(chatProvider(('test-session', '/home')))
+          .valueOrNull!
+          .messages;
       expect(messages.last.role, ChatMessageRole.assistant);
       expect(messages.last.content, contains('8,072 / 200,000'));
       expect(messages.last.content, contains('6,216 in'));
@@ -526,8 +591,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.state = mock.state.copyWith(selectedAgentId: 'cursor');
       mock.injectMessage({
         'method': 'session/update',
@@ -542,9 +607,7 @@ void main() {
       });
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final snap = container
-          .read(usageTrackerProvider)
-          .byAgent['cursor'];
+      final snap = container.read(usageTrackerProvider).byAgent['cursor'];
       expect(snap, isNotNull);
       expect(snap!.ctxUsed, 9000);
       expect(snap.contextFraction, closeTo(0.09, 0.0001));
@@ -561,14 +624,16 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       await notifier.sendMessage('/usage');
       await Future.delayed(const Duration(milliseconds: 100));
 
       expect(mock.sentPrompts, isEmpty);
-      final messages =
-          container.read(chatProvider(('test-session', '/home'))).valueOrNull!.messages;
+      final messages = container
+          .read(chatProvider(('test-session', '/home')))
+          .valueOrNull!
+          .messages;
       expect(messages.last.content, contains('No usage data yet'));
 
       container.dispose();
@@ -586,8 +651,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.injectMessage({
         'method': 'session/update',
         'params': {
@@ -616,8 +681,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -636,10 +701,7 @@ void main() {
       final state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.messages.length, 1);
       expect(state.valueOrNull!.messages.first.content, 'Hello from agent');
-      expect(
-        state.valueOrNull!.messages.first.role,
-        ChatMessageRole.assistant,
-      );
+      expect(state.valueOrNull!.messages.first.role, ChatMessageRole.assistant);
 
       container.dispose();
     });
@@ -653,8 +715,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.injectMessage({
         'method': 'session/request_permission',
         'id': 42,
@@ -698,18 +760,14 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
       mock.injectMessage({
         'method': 'session/request_permission',
         'id': 43,
         'params': {
           'sessionId': 'test-session',
-          'toolCall': {
-            'title': 'Execute',
-            'kind': 'bash',
-            'content': [],
-          },
+          'toolCall': {'title': 'Execute', 'kind': 'bash', 'content': []},
           'options': [
             {'optionId': 'allow_once', 'kind': 'allow_once'},
           ],
@@ -734,8 +792,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -753,8 +811,14 @@ void main() {
       expect(state.valueOrNull!.messages.length, 1);
       expect(state.valueOrNull!.messages.first.isStreaming, isTrue);
       expect(state.valueOrNull!.messages.first.segments.length, 1);
-      expect(state.valueOrNull!.messages.first.segments.first.kind, SegmentKind.thought);
-      expect(state.valueOrNull!.messages.first.segments.first.text, 'I am thinking...');
+      expect(
+        state.valueOrNull!.messages.first.segments.first.kind,
+        SegmentKind.thought,
+      );
+      expect(
+        state.valueOrNull!.messages.first.segments.first.text,
+        'I am thinking...',
+      );
 
       container.dispose();
     });
@@ -765,8 +829,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -794,7 +858,10 @@ void main() {
 
       final state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.messages.first.segments.length, 1);
-      expect(state.valueOrNull!.messages.first.segments.first.text, 'First part second part');
+      expect(
+        state.valueOrNull!.messages.first.segments.first.text,
+        'First part second part',
+      );
 
       container.dispose();
     });
@@ -805,8 +872,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -824,7 +891,10 @@ void main() {
       final state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.messages.length, 1);
       expect(state.valueOrNull!.messages.first.segments.length, 1);
-      expect(state.valueOrNull!.messages.first.segments.first.kind, SegmentKind.toolCall);
+      expect(
+        state.valueOrNull!.messages.first.segments.first.kind,
+        SegmentKind.toolCall,
+      );
       expect(state.valueOrNull!.messages.first.segments.first.id, 'tool-1');
 
       container.dispose();
@@ -836,8 +906,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       void send(Map<String, dynamic> update) {
         mock.injectMessage({
@@ -846,7 +916,10 @@ void main() {
         });
       }
 
-      send({'sessionUpdate': 'agent_message_chunk', 'content': 'Let me look. '});
+      send({
+        'sessionUpdate': 'agent_message_chunk',
+        'content': 'Let me look. ',
+      });
       send({
         'sessionUpdate': 'tool_call',
         'title': 'read_file',
@@ -879,8 +952,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       void send(Map<String, dynamic> update) {
         mock.injectMessage({
@@ -914,47 +987,51 @@ void main() {
       container.dispose();
     });
 
-    test('cumulative message chunks collapse into one message segment',
-        () async {
-      final container = createContainer();
-      container.read(activeSessionsProvider);
-      container.read(chatProvider(('test-session', '/home')));
-      await Future.delayed(const Duration(milliseconds: 100));
+    test(
+      'cumulative message chunks collapse into one message segment',
+      () async {
+        final container = createContainer();
+        container.read(activeSessionsProvider);
+        container.read(chatProvider(('test-session', '/home')));
+        await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+        final mock =
+            container.read(connectionProvider.notifier)
+                as MockConnectionNotifier;
 
-      void send(String content) {
-        mock.injectMessage({
-          'method': 'session/update',
-          'params': {
-            'sessionId': 'test-session',
-            'update': {
-              'sessionUpdate': 'agent_message_chunk',
-              'messageId': 'msg-1',
-              'content': content,
+        void send(String content) {
+          mock.injectMessage({
+            'method': 'session/update',
+            'params': {
+              'sessionId': 'test-session',
+              'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'messageId': 'msg-1',
+                'content': content,
+              },
             },
-          },
-        });
-      }
+          });
+        }
 
-      send('Hello');
-      send('Hello world');
-      await Future.delayed(Duration.zero);
+        send('Hello');
+        send('Hello world');
+        await Future.delayed(Duration.zero);
 
-      final msg = container
-          .read(chatProvider(('test-session', '/home')))
-          .valueOrNull!
-          .messages
-          .first;
-      expect(msg.content, 'Hello world');
-      final messageSegments =
-          msg.segments.where((s) => s.kind == SegmentKind.message).toList();
-      expect(messageSegments.length, 1);
-      expect(messageSegments.single.text, 'Hello world');
+        final msg = container
+            .read(chatProvider(('test-session', '/home')))
+            .valueOrNull!
+            .messages
+            .first;
+        expect(msg.content, 'Hello world');
+        final messageSegments = msg.segments
+            .where((s) => s.kind == SegmentKind.message)
+            .toList();
+        expect(messageSegments.length, 1);
+        expect(messageSegments.single.text, 'Hello world');
 
-      container.dispose();
-    });
+        container.dispose();
+      },
+    );
 
     test('stream tool_call_update appends output', () async {
       final container = createContainer();
@@ -962,8 +1039,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -1008,8 +1085,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -1061,8 +1138,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -1081,9 +1158,18 @@ void main() {
 
       final state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.messages.first.segments.length, 1);
-      expect(state.valueOrNull!.messages.first.segments.first.kind, SegmentKind.plan);
-      expect(state.valueOrNull!.messages.first.segments.first.text, contains('Step 1'));
-      expect(state.valueOrNull!.messages.first.segments.first.text, contains('Step 2'));
+      expect(
+        state.valueOrNull!.messages.first.segments.first.kind,
+        SegmentKind.plan,
+      );
+      expect(
+        state.valueOrNull!.messages.first.segments.first.text,
+        contains('Step 1'),
+      );
+      expect(
+        state.valueOrNull!.messages.first.segments.first.text,
+        contains('Step 2'),
+      );
 
       container.dispose();
     });
@@ -1094,8 +1180,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -1141,8 +1227,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'method': 'session/update',
@@ -1172,8 +1258,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Same messageId — should accumulate
       for (final chunk in ['Hello ', 'world', '!']) {
@@ -1198,46 +1284,49 @@ void main() {
       container.dispose();
     });
 
-    test('agent_message_chunk without msgId appends to last streaming message',
-        () async {
-      final container = createContainer();
-      container.read(activeSessionsProvider);
-      container.read(chatProvider(('test-session', '/home')));
-      await Future.delayed(const Duration(milliseconds: 100));
+    test(
+      'agent_message_chunk without msgId appends to last streaming message',
+      () async {
+        final container = createContainer();
+        container.read(activeSessionsProvider);
+        container.read(chatProvider(('test-session', '/home')));
+        await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+        final mock =
+            container.read(connectionProvider.notifier)
+                as MockConnectionNotifier;
 
-      mock.injectMessage({
-        'method': 'session/update',
-        'params': {
-          'sessionId': 'test-session',
-          'update': {
-            'sessionUpdate': 'agent_message_chunk',
-            'content': 'First ',
+        mock.injectMessage({
+          'method': 'session/update',
+          'params': {
+            'sessionId': 'test-session',
+            'update': {
+              'sessionUpdate': 'agent_message_chunk',
+              'content': 'First ',
+            },
           },
-        },
-      });
-      await Future.delayed(Duration.zero);
+        });
+        await Future.delayed(Duration.zero);
 
-      mock.injectMessage({
-        'method': 'session/update',
-        'params': {
-          'sessionId': 'test-session',
-          'update': {
-            'sessionUpdate': 'agent_message_chunk',
-            'content': 'Second',
+        mock.injectMessage({
+          'method': 'session/update',
+          'params': {
+            'sessionId': 'test-session',
+            'update': {
+              'sessionUpdate': 'agent_message_chunk',
+              'content': 'Second',
+            },
           },
-        },
-      });
-      await Future.delayed(Duration.zero);
+        });
+        await Future.delayed(Duration.zero);
 
-      final state = container.read(chatProvider(('test-session', '/home')));
-      expect(state.valueOrNull!.messages.length, 1);
-      expect(state.valueOrNull!.messages.first.content, 'First Second');
+        final state = container.read(chatProvider(('test-session', '/home')));
+        expect(state.valueOrNull!.messages.length, 1);
+        expect(state.valueOrNull!.messages.first.content, 'First Second');
 
-      container.dispose();
-    });
+        container.dispose();
+      },
+    );
 
     test('JSON-RPC response finalizes streaming and clears isBusy', () async {
       final container = createContainer();
@@ -1251,8 +1340,8 @@ void main() {
       var state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.isBusy, isTrue);
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Inject a JSON-RPC response for the pending prompt request (id = 102)
       mock.injectMessage({
@@ -1273,8 +1362,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Start a streaming assistant message
       mock.injectMessage({
@@ -1317,8 +1406,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'result': {
@@ -1361,8 +1450,8 @@ void main() {
       );
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Pre-populate config options
       mock.injectMessage({
@@ -1388,7 +1477,10 @@ void main() {
 
       final state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.currentModel, 'claude-opus');
-      expect(state.valueOrNull!.configOptions.first.currentValue, 'claude-opus');
+      expect(
+        state.valueOrNull!.configOptions.first.currentValue,
+        'claude-opus',
+      );
 
       container.dispose();
     });
@@ -1401,8 +1493,8 @@ void main() {
       );
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'result': {
@@ -1436,8 +1528,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       mock.injectMessage({
         'result': {
@@ -1509,8 +1601,10 @@ void main() {
       final state = container.read(chatProvider(('test-session', '/home')));
       // Should have loaded the pre-existing messages
       expect(state.valueOrNull!.messages.isNotEmpty, isTrue);
-      expect(state.valueOrNull!.messages.map((m) => m.id),
-          containsAll(['existing-1', 'existing-2']));
+      expect(
+        state.valueOrNull!.messages.map((m) => m.id),
+        containsAll(['existing-1', 'existing-2']),
+      );
 
       container.dispose();
     });
@@ -1521,8 +1615,8 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Simulate the load response (id=101 is the mock's loadSession return)
       mock.injectMessage({
@@ -1543,7 +1637,10 @@ void main() {
 
       // Verify message is in the buffer
       final state = container.read(chatProvider(('test-session', '/home')));
-      expect(state.valueOrNull!.messages.any((m) => m.id == 'loaded-msg-1'), isTrue);
+      expect(
+        state.valueOrNull!.messages.any((m) => m.id == 'loaded-msg-1'),
+        isTrue,
+      );
 
       // Verify it's persisted to DB
       final saved = await db.getMessages('test-session');
@@ -1569,8 +1666,8 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Load response includes message that's already in buffer + new one
       mock.injectMessage({
@@ -1599,10 +1696,14 @@ void main() {
       final state = container.read(chatProvider(('test-session', '/home')));
       // existing-load should only appear once
       final existingCount = state.valueOrNull!.messages
-          .where((m) => m.id == 'existing-load').length;
+          .where((m) => m.id == 'existing-load')
+          .length;
       expect(existingCount, 1);
       // new-load should be present
-      expect(state.valueOrNull!.messages.any((m) => m.id == 'new-load'), isTrue);
+      expect(
+        state.valueOrNull!.messages.any((m) => m.id == 'new-load'),
+        isTrue,
+      );
 
       container.dispose();
     });
@@ -1614,9 +1715,11 @@ void main() {
       container.read(activeSessionsProvider);
 
       // Override connection to be disconnected (no channel)
-      final disconnectedMock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
-      disconnectedMock.state = disconnectedMock.state.copyWith(clearChannel: true);
+      final disconnectedMock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
+      disconnectedMock.state = disconnectedMock.state.copyWith(
+        clearChannel: true,
+      );
 
       final notifier = container.read(
         chatProvider(('test-session', '/home')).notifier,
@@ -1628,8 +1731,10 @@ void main() {
       final state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.messages.length, 2);
       expect(state.valueOrNull!.messages.first.role, ChatMessageRole.user);
-      expect(state.valueOrNull!.messages.last.content,
-          contains('Not connected'));
+      expect(
+        state.valueOrNull!.messages.last.content,
+        contains('Not connected'),
+      );
       expect(state.valueOrNull!.isBusy, isFalse);
 
       container.dispose();
@@ -1644,11 +1749,16 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 100));
 
       await notifier.sendMessage('hello');
-      expect(container.read(chatProvider(('test-session', '/home')))
-          .valueOrNull!.isBusy, isTrue);
+      expect(
+        container
+            .read(chatProvider(('test-session', '/home')))
+            .valueOrNull!
+            .isBusy,
+        isTrue,
+      );
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Inject an error response
       mock.injectMessage({
@@ -1660,8 +1770,12 @@ void main() {
       final state = container.read(chatProvider(('test-session', '/home')));
       expect(state.valueOrNull!.isBusy, isFalse);
       // Should add a message about the session
-      expect(state.valueOrNull!.messages.any((m) =>
-          m.content.contains('no longer exists')), isTrue);
+      expect(
+        state.valueOrNull!.messages.any(
+          (m) => m.content.contains('no longer exists'),
+        ),
+        isTrue,
+      );
 
       container.dispose();
     });
@@ -1672,15 +1786,13 @@ void main() {
       container.read(chatProvider(('test-session', '/home')));
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final mock = container.read(connectionProvider.notifier)
-          as MockConnectionNotifier;
+      final mock =
+          container.read(connectionProvider.notifier) as MockConnectionNotifier;
 
       // Missing 'update' key
       mock.injectMessage({
         'method': 'session/update',
-        'params': {
-          'sessionId': 'test-session',
-        },
+        'params': {'sessionId': 'test-session'},
       });
 
       // Unknown update type
@@ -1688,10 +1800,7 @@ void main() {
         'method': 'session/update',
         'params': {
           'sessionId': 'test-session',
-          'update': {
-            'sessionUpdate': 'unknown_type',
-            'content': 'test',
-          },
+          'update': {'sessionUpdate': 'unknown_type', 'content': 'test'},
         },
       });
 

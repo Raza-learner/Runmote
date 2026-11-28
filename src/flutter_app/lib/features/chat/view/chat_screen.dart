@@ -7,9 +7,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:async';
 
 import '../viewmodel/chat_provider.dart';
 import '../../../core/providers/connection_provider.dart';
+import '../../../core/models/connection_state.dart';
+import '../../../core/models/chat_message.dart';
 import '../../../core/providers/current_chat_provider.dart';
 import '../../../core/providers/session_list_provider.dart';
 import '../../../core/providers/usage_provider.dart';
@@ -39,21 +43,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _textController = TextEditingController();
   final _scrollController = ScrollController();
   final _focusNode = FocusNode();
+  final _searchController = TextEditingController();
+  Timer? _draftTimer;
+  bool _searchOpen = false;
+  int _lastMessageCount = 0;
   bool _showScrollButton = false;
   final List<Map<String, String>> _attachments = [];
   late String _title;
-  bool _showSkeleton = true;
 
   @override
   void initState() {
     super.initState();
     _title = _fallbackTitle(widget.cwd);
     _scrollController.addListener(_onScroll);
+    _textController.addListener(_saveDraftSoon);
+    _restoreDraft();
     Future.microtask(() {
       ref.read(currentChatSessionProvider.notifier).state = widget.sessionId;
-    });
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _showSkeleton = false);
     });
   }
 
@@ -61,6 +67,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sessionId != widget.sessionId) {
+      _draftTimer?.cancel();
+      unawaited(
+        _writeDraft('chat_draft_${oldWidget.sessionId}', _textController.text),
+      );
+      _textController.clear();
+      _restoreDraft();
       ref.read(currentChatSessionProvider.notifier).state = widget.sessionId;
       _title = _fallbackTitle(widget.cwd);
     }
@@ -76,6 +88,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   @override
   void dispose() {
+    _draftTimer?.cancel();
+    unawaited(_writeDraft(_draftKey, _textController.text));
+    _searchController.dispose();
     if (ref.read(currentChatSessionProvider) == widget.sessionId) {
       ref.read(currentChatSessionProvider.notifier).state = null;
     }
@@ -83,6 +98,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _scrollController.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  String get _draftKey => 'chat_draft_${widget.sessionId}';
+
+  Future<void> _restoreDraft() async {
+    final sessionId = widget.sessionId;
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted ||
+        widget.sessionId != sessionId ||
+        _textController.text.isNotEmpty)
+      return;
+    _textController.text = prefs.getString(_draftKey) ?? '';
+  }
+
+  void _saveDraftSoon() {
+    _draftTimer?.cancel();
+    final value = _textController.text;
+    final key = _draftKey;
+    _draftTimer = Timer(
+      const Duration(milliseconds: 300),
+      () => _writeDraft(key, value),
+    );
+  }
+
+  Future<void> _writeDraft(String key, String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (value.isEmpty) {
+      await prefs.remove(key);
+    } else {
+      await prefs.setString(key, value);
+    }
   }
 
   void _onScroll() {
@@ -182,13 +228,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   bool _isImageExt(String ext) => _imageExts.contains(ext);
   bool _isTextMime(String mime) =>
-      mime.startsWith('text/') || mime == 'application/json' || mime == 'application/xml';
+      mime.startsWith('text/') ||
+      mime == 'application/json' ||
+      mime == 'application/xml';
 
   IconData _iconForAttachment(Map<String, String> att) {
     final mime = att['mimeType'] ?? '';
     final name = att['name'] ?? '';
     final ext = name.split('.').last.toLowerCase();
-    if (_isImageExt(ext) || mime.startsWith('image/')) return Icons.image_outlined;
+    if (_isImageExt(ext) || mime.startsWith('image/'))
+      return Icons.image_outlined;
     if (ext == 'pdf') return Icons.picture_as_pdf_outlined;
     if (ext == 'doc' || ext == 'docx') return Icons.description_outlined;
     if (ext == 'xls' || ext == 'xlsx') return Icons.table_chart_outlined;
@@ -213,13 +262,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               width: 36,
               height: 4,
               decoration: BoxDecoration(
-                color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
+                color: theme.colorScheme.onSurfaceVariant.withValues(
+                  alpha: 0.3,
+                ),
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
             const SizedBox(height: 12),
             ListTile(
-              leading: Icon(Icons.photo_outlined, color: theme.colorScheme.primary),
+              leading: Icon(
+                Icons.photo_outlined,
+                color: theme.colorScheme.primary,
+              ),
               title: const Text('Photo / Image'),
               subtitle: const Text('JPG, PNG, GIF, WebP'),
               onTap: () {
@@ -228,16 +282,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               },
             ),
             ListTile(
-              leading: Icon(Icons.picture_as_pdf_outlined, color: theme.colorScheme.primary),
+              leading: Icon(
+                Icons.picture_as_pdf_outlined,
+                color: theme.colorScheme.primary,
+              ),
               title: const Text('Document'),
-              subtitle: const Text('PDF, Word, Excel, Text, Markdown, CSV, JSON'),
+              subtitle: const Text(
+                'PDF, Word, Excel, Text, Markdown, CSV, JSON',
+              ),
               onTap: () {
                 Navigator.of(ctx).pop();
                 _pickDocument();
               },
             ),
             ListTile(
-              leading: Icon(Icons.folder_outlined, color: theme.colorScheme.primary),
+              leading: Icon(
+                Icons.folder_outlined,
+                color: theme.colorScheme.primary,
+              ),
               title: const Text('Other file'),
               subtitle: const Text('Any file type'),
               onTap: () {
@@ -354,18 +416,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  void _sendMessage() {
+  Future<void> _sendMessage() async {
     final text = _textController.text.trim();
     if (text.isEmpty && _attachments.isEmpty) return;
+    if (ref
+            .read(chatProvider((widget.sessionId, widget.cwd)))
+            .valueOrNull
+            ?.isBusy ??
+        false)
+      return;
+    final isDemoSend =
+        ref.read(demoModeProvider) && demoSessionIds.contains(widget.sessionId);
+    final connection = ref.read(connectionProvider);
+    if (!isDemoSend &&
+        (!connection.daemonConnected ||
+            connection.channel == null ||
+            connection.state is! Connected))
+      return;
     HapticFeedback.lightImpact();
     _textController.clear();
     // Demo mode: don't actually send, show CTA
-    final isDemoSend = ref.read(demoModeProvider) && demoSessionIds.contains(widget.sessionId);
     if (isDemoSend) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Demo mode – Pair your daemon to chat with real agents'),
+            content: const Text(
+              'Demo mode – Pair your daemon to chat with real agents',
+            ),
             behavior: SnackBarBehavior.floating,
             action: SnackBarAction(
               label: 'Pair now',
@@ -382,6 +459,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
 
     List<Map<String, dynamic>>? extra;
+    final sentAttachments = List<Map<String, String>>.of(_attachments);
     if (_attachments.isNotEmpty) {
       extra = _attachments.map((a) {
         final kind = a['kind'] ?? 'image';
@@ -414,11 +492,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         }
         return <String, dynamic>{
           'type': 'resource',
-          'resource': {
-            'uri': 'file:///$name',
-            'mimeType': mime,
-            'blob': data,
-          },
+          'resource': {'uri': 'file:///$name', 'mimeType': mime, 'blob': data},
           // Some agents also look at top-level blob/data, keep for compat.
           'mimeType': mime,
           'data': data,
@@ -428,9 +502,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       setState(() => _attachments.clear());
     }
 
-    ref
-        .read(chatProvider((widget.sessionId, widget.cwd)).notifier)
-        .sendMessage(text, extra: extra);
+    try {
+      await ref
+          .read(chatProvider((widget.sessionId, widget.cwd)).notifier)
+          .sendMessage(text, extra: extra);
+    } catch (e) {
+      if (!mounted) return;
+      final newDraft = _textController.text;
+      _textController.text = newDraft.isEmpty ? text : '$text\n$newDraft';
+      setState(() => _attachments.insertAll(0, sentAttachments));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Message could not be sent. Try again.')),
+      );
+    }
   }
 
   void _scrollToBottom({bool animate = true}) {
@@ -453,33 +537,67 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
     if (widget.cwd.isNotEmpty && widget.cwd != '/') {
       final parts = widget.cwd.split('/');
-      final last =
-          parts.lastWhere((p) => p.isNotEmpty, orElse: () => widget.cwd);
+      final last = parts.lastWhere(
+        (p) => p.isNotEmpty,
+        orElse: () => widget.cwd,
+      );
       return last;
     }
     return 'Chat';
   }
 
   void _openSlashPalette() {
-    final cs = ref.read(chatProvider((widget.sessionId, widget.cwd))).valueOrNull;
+    final cs = ref
+        .read(chatProvider((widget.sessionId, widget.cwd)))
+        .valueOrNull;
     final cmds = cs?.availableCommands ?? [];
     final palette = <PaletteCommand>[
       if (cmds.isEmpty)
-        PaletteCommand(title: 'No slash commands', subtitle: 'Agent has not exposed commands', icon: Icons.info_outline, onSelect: () {}),
+        PaletteCommand(
+          title: 'No slash commands',
+          subtitle: 'Agent has not exposed commands',
+          icon: Icons.info_outline,
+          onSelect: () {},
+        ),
       for (final c in cmds)
         PaletteCommand(
           title: '/${c.name}',
-          subtitle: c.description + (c.inputHint != null ? ' — ${c.inputHint}' : ''),
+          subtitle:
+              c.description + (c.inputHint != null ? ' — ${c.inputHint}' : ''),
           icon: Icons.terminal_rounded,
           onSelect: () {
             _textController.text = '/${c.name} ';
-            _textController.selection = TextSelection.collapsed(offset: _textController.text.length);
+            _textController.selection = TextSelection.collapsed(
+              offset: _textController.text.length,
+            );
             // Keep keyboard focused on input
             Future.microtask(() => _focusNode.requestFocus());
           },
         ),
-      PaletteCommand(title: 'Copy Session ID', subtitle: widget.sessionId, icon: Icons.copy_rounded, onSelect: () async { await Clipboard.setData(ClipboardData(text: widget.sessionId)); if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Session ID copied'))) ;}),
-      PaletteCommand(title: 'Copy CWD', subtitle: widget.cwd, icon: Icons.folder_outlined, onSelect: () async { await Clipboard.setData(ClipboardData(text: widget.cwd)); if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('CWD copied'))) ;}),
+      PaletteCommand(
+        title: 'Copy Session ID',
+        subtitle: widget.sessionId,
+        icon: Icons.copy_rounded,
+        onSelect: () async {
+          await Clipboard.setData(ClipboardData(text: widget.sessionId));
+          if (mounted)
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('Session ID copied')));
+        },
+      ),
+      PaletteCommand(
+        title: 'Copy CWD',
+        subtitle: widget.cwd,
+        icon: Icons.folder_outlined,
+        onSelect: () async {
+          await Clipboard.setData(ClipboardData(text: widget.cwd));
+          if (mounted)
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('CWD copied')));
+        },
+      ),
     ];
     showCommandPalette(context, ref, palette);
   }
@@ -494,30 +612,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       connectionProvider.select((c) => c.agentInfo?.name),
     );
 
-    ref.listen(
-      chatProvider((widget.sessionId, widget.cwd)),
-      (previous, next) {
-        final prevReq = previous?.valueOrNull?.permissionRequest;
-        final nextReq = next.valueOrNull?.permissionRequest;
-        if (nextReq != null && prevReq != nextReq) {
-          Future.microtask(() {
-            if (mounted) _showPermissionDialog(context, nextReq);
+    ref.listen(chatProvider((widget.sessionId, widget.cwd)), (previous, next) {
+      final count = next.valueOrNull?.messages.length ?? 0;
+      if (count > _lastMessageCount) {
+        final shouldFollow =
+            !_scrollController.hasClients ||
+            _scrollController.position.pixels < 80;
+        if (shouldFollow) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _scrollToBottom();
           });
         }
-      },
-    );
+      }
+      _lastMessageCount = count;
+      final prevReq = previous?.valueOrNull?.permissionRequest;
+      final nextReq = next.valueOrNull?.permissionRequest;
+      if (nextReq != null && prevReq != nextReq) {
+        Future.microtask(() {
+          if (mounted) _showPermissionDialog(context, nextReq);
+        });
+      }
+    });
 
-    ref.listen(
-      sessionListProvider,
-      (previous, next) {
-        final sessions = next.valueOrNull;
-        if (sessions == null) return;
-        final newTitle = _sessionTitle(sessions);
-        if (newTitle.isNotEmpty && newTitle != _title) {
-          setState(() => _title = newTitle);
-        }
-      },
-    );
+    ref.listen(sessionListProvider, (previous, next) {
+      final sessions = next.valueOrNull;
+      if (sessions == null) return;
+      final newTitle = _sessionTitle(sessions);
+      if (newTitle.isNotEmpty && newTitle != _title) {
+        setState(() => _title = newTitle);
+      }
+    });
 
     return Scaffold(
       extendBodyBehindAppBar: false,
@@ -547,12 +671,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           onPressed: () => context.pop(),
         ),
         actions: [
-          IconButton(tooltip: 'Commands (Ctrl+K)', icon: const Icon(Icons.auto_awesome_rounded), onPressed: _openSlashPalette),
+          IconButton(
+            tooltip: 'Search messages',
+            icon: Icon(_searchOpen ? Icons.search_off : Icons.search),
+            onPressed: () => setState(() {
+              _searchOpen = !_searchOpen;
+              _searchController.clear();
+            }),
+          ),
+          IconButton(
+            tooltip: 'Commands (Ctrl+K)',
+            icon: const Icon(Icons.auto_awesome_rounded),
+            onPressed: _openSlashPalette,
+          ),
           IconButton(
             icon: const Icon(Icons.close),
             tooltip: 'Close session',
             onPressed: () {
-              ref.read(connectionProvider.notifier).closeSession(widget.sessionId);
+              ref
+                  .read(connectionProvider.notifier)
+                  .closeSession(widget.sessionId);
               context.pop();
             },
           ),
@@ -563,24 +701,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         animate: false,
         child: Column(
           children: [
-            if (ref.watch(demoModeProvider) && demoSessionIds.contains(widget.sessionId))
+            if (ref.watch(demoModeProvider) &&
+                demoSessionIds.contains(widget.sessionId))
               const DemoBanner(),
             Expanded(
               child: Consumer(
                 builder: (context, ref, child) {
-                  final isDemo = ref.watch(demoModeProvider) && demoSessionIds.contains(widget.sessionId);
+                  final isDemo =
+                      ref.watch(demoModeProvider) &&
+                      demoSessionIds.contains(widget.sessionId);
                   final realChatState = ref.watch(
-                  chatProvider((widget.sessionId, widget.cwd)).select(
-                    (state) => state,
-                  ),
-                );
+                    chatProvider((
+                      widget.sessionId,
+                      widget.cwd,
+                    )).select((state) => state),
+                  );
                   final chatState = isDemo
-                      ? AsyncValue.data(ChatState(
-                          messages: widget.sessionId == 'demo-1' ? mockMessagesDemo1 : mockMessagesDemo2,
-                          availableCommands: mockSlashCommands,
-                        ))
+                      ? AsyncValue.data(
+                          ChatState(
+                            messages: widget.sessionId == 'demo-1'
+                                ? mockMessagesDemo1
+                                : mockMessagesDemo2,
+                            availableCommands: mockSlashCommands,
+                          ),
+                        )
                       : realChatState;
-                  final showSkeleton = isDemo ? false : (_showSkeleton || chatState.isLoading);
+                  final showSkeleton = isDemo ? false : chatState.isLoading;
                   return AnimatedSwitcher(
                     duration: const Duration(milliseconds: 400),
                     switchInCurve: Curves.easeOut,
@@ -590,6 +736,44 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             key: const ValueKey('skeleton'),
                             children: [
                               if (daemonDown) const DaemonOfflineBanner(),
+                              if (chatState.valueOrNull?.isLoadingAgent == true)
+                                const LinearProgressIndicator(minHeight: 2),
+                              if (chatState.valueOrNull?.agentLoadError != null)
+                                MaterialBanner(
+                                  content: Text(
+                                    chatState.valueOrNull!.agentLoadError!,
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => ref.invalidate(
+                                        chatProvider((
+                                          widget.sessionId,
+                                          widget.cwd,
+                                        )),
+                                      ),
+                                      child: const Text('Retry'),
+                                    ),
+                                  ],
+                                ),
+                              if (_searchOpen)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    8,
+                                    16,
+                                    4,
+                                  ),
+                                  child: TextField(
+                                    controller: _searchController,
+                                    autofocus: true,
+                                    decoration: const InputDecoration(
+                                      hintText: 'Search this chat',
+                                      prefixIcon: Icon(Icons.search),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
+                                ),
                               const Expanded(child: ChatSkeleton()),
                             ],
                           )
@@ -598,180 +782,348 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             children: [
                               if (daemonDown) const DaemonOfflineBanner(),
                               Consumer(
-                        builder: (context, ref, child) {
-                          final isDemoCfg = ref.watch(demoModeProvider) && demoSessionIds.contains(widget.sessionId);
-                          final configOptions = isDemoCfg
-                              ? const <ConfigOption>[]
-                              : ref.watch(
-                                  chatProvider((widget.sessionId, widget.cwd)).select(
-                                    (state) =>
-                                        state.valueOrNull?.configOptions ??
-                                        const <ConfigOption>[],
-                                  ),
-                          );
-                          final modeOptions = configOptions
-                              .where((c) => c.category == 'mode')
-                              .toList();
-                          if (modeOptions.isEmpty || modeOptions.first.options.length <= 1) {
-                            return const SizedBox.shrink();
-                          }
-                          return _buildModeSelector(theme, modeOptions.first);
-                        },
-                      ),
-                      Expanded(
-                        child: Stack(
-                          children: [
-                            Positioned.fill(
-                              child: chatState.whenOrNull(
-                                  data: (cs) {
-                                  final messages = cs.messages;
-                                  if (messages.isEmpty) {
-                                    final t = Theme.of(context);
-                                    return Center(
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 48),
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Container(
-                                              padding: const EdgeInsets.all(24),
-                                              decoration: BoxDecoration(
-                                                color: t.brightness == Brightness.dark 
-                                                    ? Colors.white.withValues(alpha: 0.05)
-                                                    : Colors.black.withValues(alpha: 0.03),
-                                                shape: BoxShape.circle,
-                                              ),
-                                              child: Icon(
-                                                Icons.chat_bubble_outline_rounded,
-                                                size: 64,
-                                                color: t.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
-                                              ),
-                                            ),
-                                            const SizedBox(height: 24),
-                                            Text(
-                                              'Ready to help',
-                                              style: t.textTheme.titleMedium?.copyWith(
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 12),
-                                            Text(
-                                              'Type a message below to start your conversation with the agent.',
-                                              style: t.textTheme.bodyMedium?.copyWith(
-                                                color: t.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-                                                height: 1.5,
-                                              ),
-                                              textAlign: TextAlign.center,
-                                            ),
-                                            const SizedBox(height: 20),
-                                            Wrap(
-                                              spacing: 8,
-                                              runSpacing: 8,
-                                              alignment: WrapAlignment.center,
-                                              children: [
-                                                for (final chip in const [
-                                                  ('Explain this repo', Icons.description_outlined),
-                                                  ('Fix failing tests', Icons.bug_report_outlined),
-                                                  ('Review last diff', Icons.rate_review_outlined),
-                                                ])
-                                                  ActionChip(
-                                                    avatar: Icon(chip.$2, size: 14, color: t.colorScheme.primary),
-                                                    label: Text(chip.$1, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
-                                                    onPressed: () {
-                                                      HapticFeedback.selectionClick();
-                                                      _textController.text = chip.$1;
-                                                      _textController.selection = TextSelection.collapsed(offset: _textController.text.length);
-                                                    },
-                                                  ),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    );
-                                  }
-                                  final reversedMessages = messages.reversed.toList();
-                                  return ScrollConfiguration(
-                                    behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-                                    child: ListView.builder(
-                                      reverse: true,
-                                      controller: _scrollController,
-                                      padding: const EdgeInsets.all(16),
-                                      itemCount: reversedMessages.length,
-                                      cacheExtent: 400,
-                                      addAutomaticKeepAlives: false,
-                                      addRepaintBoundaries: true,
-                                      itemBuilder: (context, index) {
-                                        final msg = reversedMessages[index];
-                                        return RepaintBoundary(
-                                          key: ValueKey(msg.id),
-                                          child: Padding(
-                                            padding: const EdgeInsets.only(bottom: 4),
-                                            child: MessageBubble(message: msg),
+                                builder: (context, ref, child) {
+                                  final isDemoCfg =
+                                      ref.watch(demoModeProvider) &&
+                                      demoSessionIds.contains(widget.sessionId);
+                                  final configOptions = isDemoCfg
+                                      ? const <ConfigOption>[]
+                                      : ref.watch(
+                                          chatProvider((
+                                            widget.sessionId,
+                                            widget.cwd,
+                                          )).select(
+                                            (state) =>
+                                                state
+                                                    .valueOrNull
+                                                    ?.configOptions ??
+                                                const <ConfigOption>[],
                                           ),
                                         );
-                                      },
-                                    ),
+                                  final modeOptions = configOptions
+                                      .where((c) => c.category == 'mode')
+                                      .toList();
+                                  if (modeOptions.isEmpty ||
+                                      modeOptions.first.options.length <= 1) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return _buildModeSelector(
+                                    theme,
+                                    modeOptions.first,
                                   );
                                 },
-                                error: (e, _) {
-                                  final t = Theme.of(context);
-                                  return Center(
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(32),
-                                      child: Column(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        children: [
-                                          Icon(
-                                            Icons.error_outline,
-                                            size: 56,
-                                            color: t.colorScheme.error,
+                              ),
+                              Expanded(
+                                child: Stack(
+                                  children: [
+                                    Positioned.fill(
+                                      child:
+                                          chatState.whenOrNull(
+                                            data: (cs) {
+                                              final query = _searchController
+                                                  .text
+                                                  .trim()
+                                                  .toLowerCase();
+                                              final messages = query.isEmpty
+                                                  ? cs.messages
+                                                  : cs.messages
+                                                        .where(
+                                                          (m) =>
+                                                              m.content
+                                                                  .toLowerCase()
+                                                                  .contains(
+                                                                    query,
+                                                                  ) ||
+                                                              m.segments.any(
+                                                                (s) => s.text
+                                                                    .toLowerCase()
+                                                                    .contains(
+                                                                      query,
+                                                                    ),
+                                                              ),
+                                                        )
+                                                        .toList();
+                                              if (messages.isEmpty) {
+                                                if (query.isNotEmpty)
+                                                  return const Center(
+                                                    child: Text(
+                                                      'No matching messages',
+                                                    ),
+                                                  );
+                                                final t = Theme.of(context);
+                                                return Center(
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 48,
+                                                        ),
+                                                    child: Column(
+                                                      mainAxisAlignment:
+                                                          MainAxisAlignment
+                                                              .center,
+                                                      children: [
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets.all(
+                                                                24,
+                                                              ),
+                                                          decoration: BoxDecoration(
+                                                            color:
+                                                                t.brightness ==
+                                                                    Brightness
+                                                                        .dark
+                                                                ? Colors.white
+                                                                      .withValues(
+                                                                        alpha:
+                                                                            0.05,
+                                                                      )
+                                                                : Colors.black
+                                                                      .withValues(
+                                                                        alpha:
+                                                                            0.03,
+                                                                      ),
+                                                            shape:
+                                                                BoxShape.circle,
+                                                          ),
+                                                          child: Icon(
+                                                            Icons
+                                                                .chat_bubble_outline_rounded,
+                                                            size: 64,
+                                                            color: t
+                                                                .colorScheme
+                                                                .onSurfaceVariant
+                                                                .withValues(
+                                                                  alpha: 0.5,
+                                                                ),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(
+                                                          height: 24,
+                                                        ),
+                                                        Text(
+                                                          'Ready to help',
+                                                          style: t
+                                                              .textTheme
+                                                              .titleMedium
+                                                              ?.copyWith(
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                              ),
+                                                        ),
+                                                        const SizedBox(
+                                                          height: 12,
+                                                        ),
+                                                        Text(
+                                                          'Type a message below to start your conversation with the agent.',
+                                                          style: t
+                                                              .textTheme
+                                                              .bodyMedium
+                                                              ?.copyWith(
+                                                                color: t
+                                                                    .colorScheme
+                                                                    .onSurfaceVariant
+                                                                    .withValues(
+                                                                      alpha:
+                                                                          0.7,
+                                                                    ),
+                                                                height: 1.5,
+                                                              ),
+                                                          textAlign:
+                                                              TextAlign.center,
+                                                        ),
+                                                        const SizedBox(
+                                                          height: 20,
+                                                        ),
+                                                        Wrap(
+                                                          spacing: 8,
+                                                          runSpacing: 8,
+                                                          alignment:
+                                                              WrapAlignment
+                                                                  .center,
+                                                          children: [
+                                                            for (final chip in const [
+                                                              (
+                                                                'Explain this repo',
+                                                                Icons
+                                                                    .description_outlined,
+                                                              ),
+                                                              (
+                                                                'Fix failing tests',
+                                                                Icons
+                                                                    .bug_report_outlined,
+                                                              ),
+                                                              (
+                                                                'Review last diff',
+                                                                Icons
+                                                                    .rate_review_outlined,
+                                                              ),
+                                                            ])
+                                                              ActionChip(
+                                                                avatar: Icon(
+                                                                  chip.$2,
+                                                                  size: 14,
+                                                                  color: t
+                                                                      .colorScheme
+                                                                      .primary,
+                                                                ),
+                                                                label: Text(
+                                                                  chip.$1,
+                                                                  style: const TextStyle(
+                                                                    fontSize:
+                                                                        12,
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .w500,
+                                                                  ),
+                                                                ),
+                                                                onPressed: () {
+                                                                  HapticFeedback.selectionClick();
+                                                                  _textController
+                                                                          .text =
+                                                                      chip.$1;
+                                                                  _textController
+                                                                      .selection = TextSelection.collapsed(
+                                                                    offset: _textController
+                                                                        .text
+                                                                        .length,
+                                                                  );
+                                                                },
+                                                              ),
+                                                          ],
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                );
+                                              }
+                                              final reversedMessages = messages
+                                                  .reversed
+                                                  .toList();
+                                              return ScrollConfiguration(
+                                                behavior:
+                                                    ScrollConfiguration.of(
+                                                      context,
+                                                    ).copyWith(
+                                                      scrollbars: false,
+                                                    ),
+                                                child: ListView.builder(
+                                                  reverse: true,
+                                                  controller: _scrollController,
+                                                  padding: const EdgeInsets.all(
+                                                    16,
+                                                  ),
+                                                  itemCount:
+                                                      reversedMessages.length,
+                                                  cacheExtent: 400,
+                                                  addAutomaticKeepAlives: false,
+                                                  addRepaintBoundaries: true,
+                                                  itemBuilder: (context, index) {
+                                                    final msg =
+                                                        reversedMessages[index];
+                                                    return RepaintBoundary(
+                                                      key: ValueKey(msg.id),
+                                                      child: Padding(
+                                                        padding:
+                                                            const EdgeInsets.only(
+                                                              bottom: 4,
+                                                            ),
+                                                        child:
+                                                            _BufferedMessageBubble(
+                                                              message: msg,
+                                                            ),
+                                                      ),
+                                                    );
+                                                  },
+                                                ),
+                                              );
+                                            },
+                                            error: (e, _) {
+                                              final t = Theme.of(context);
+                                              return Center(
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(
+                                                    32,
+                                                  ),
+                                                  child: Column(
+                                                    mainAxisAlignment:
+                                                        MainAxisAlignment
+                                                            .center,
+                                                    children: [
+                                                      Icon(
+                                                        Icons.error_outline,
+                                                        size: 56,
+                                                        color:
+                                                            t.colorScheme.error,
+                                                      ),
+                                                      const SizedBox(
+                                                        height: 16,
+                                                      ),
+                                                      Text(
+                                                        'Could not load chat',
+                                                        style: t
+                                                            .textTheme
+                                                            .titleMedium,
+                                                      ),
+                                                      const SizedBox(height: 8),
+                                                      Text(
+                                                        e.toString(),
+                                                        textAlign:
+                                                            TextAlign.center,
+                                                        style: t
+                                                            .textTheme
+                                                            .bodyMedium
+                                                            ?.copyWith(
+                                                              color: t
+                                                                  .colorScheme
+                                                                  .onSurfaceVariant,
+                                                            ),
+                                                      ),
+                                                      const SizedBox(
+                                                        height: 16,
+                                                      ),
+                                                      FilledButton.tonal(
+                                                        onPressed: () => ref
+                                                            .read(
+                                                              chatProvider((
+                                                                widget
+                                                                    .sessionId,
+                                                                widget.cwd,
+                                                              )).notifier,
+                                                            )
+                                                            .loadMessages(),
+                                                        child: const Text(
+                                                          'Retry',
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ) ??
+                                          const Center(
+                                            child: Text('Could not load chat'),
                                           ),
-                                          const SizedBox(height: 16),
-                                          Text(
-                                            'Could not load chat',
-                                            style: t.textTheme.titleMedium,
+                                    ),
+                                    if (_showScrollButton)
+                                      Positioned(
+                                        bottom: 8,
+                                        right: 8,
+                                        child: FloatingActionButton.small(
+                                          onPressed: _scrollToBottom,
+                                          child: const Icon(
+                                            Icons.keyboard_arrow_down,
                                           ),
-                                          const SizedBox(height: 8),
-                                          Text(
-                                            e.toString(),
-                                            textAlign: TextAlign.center,
-                                            style: t.textTheme.bodyMedium?.copyWith(
-                                              color: t.colorScheme.onSurfaceVariant,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 16),
-                                          FilledButton.tonal(
-                                            onPressed: () => ref
-                                                .read(chatProvider((
-                                                        widget.sessionId, widget.cwd))
-                                                    .notifier)
-                                                .loadMessages(),
-                                            child: const Text('Retry'),
-                                          ),
-                                        ],
+                                        ),
                                       ),
-                                    ),
-                                  );
-                                },
-                              ) ?? const Center(child: Text('Could not load chat')),
-                            ),
-                            if (_showScrollButton)
-                              Positioned(
-                                bottom: 8,
-                                right: 8,
-                                child: FloatingActionButton.small(
-                                  onPressed: _scrollToBottom,
-                                  child: const Icon(Icons.keyboard_arrow_down),
+                                  ],
                                 ),
                               ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
+                            ],
+                          ),
+                  );
+                },
               ),
             ),
             _buildInputArea(theme, daemonDown),
@@ -781,7 +1133,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
   }
 
-  List<SlashCommand> _filterSlashCommands(List<SlashCommand> commands, String query) {
+  List<SlashCommand> _filterSlashCommands(
+    List<SlashCommand> commands,
+    String query,
+  ) {
     if (query.isEmpty) return commands;
     final q = query.toLowerCase();
     return commands.where((c) => c.name.toLowerCase().contains(q)).toList();
@@ -789,26 +1144,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   Widget _buildInputArea(ThemeData theme, bool daemonDown) {
     return Container(
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
-            border: Border(
-              top: BorderSide(
-                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.12),
-              ),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 12,
-                offset: const Offset(0, -2),
-              ),
-            ],
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(
+          top: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.12),
           ),
-          child: SafeArea(
-            top: false,
-            child: Consumer(
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 12,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Consumer(
           builder: (context, ref, child) {
-            final isDemoInput = ref.watch(demoModeProvider) && demoSessionIds.contains(widget.sessionId);
+            final isDemoInput =
+                ref.watch(demoModeProvider) &&
+                demoSessionIds.contains(widget.sessionId);
             final realCs = ref.watch(
               chatProvider((widget.sessionId, widget.cwd)).select(
                 (s) => (
@@ -817,13 +1174,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       s.valueOrNull?.configOptions ?? const <ConfigOption>[],
                   availableCommands:
                       s.valueOrNull?.availableCommands ??
-                          const <SlashCommand>[],
+                      const <SlashCommand>[],
                   currentModel: s.valueOrNull?.currentModel,
+                  isLoadingAgent: s.valueOrNull?.isLoadingAgent ?? false,
                 ),
               ),
             );
             final cs = isDemoInput
-                ? (isBusy: false, configOptions: realCs.configOptions, availableCommands: mockSlashCommands, currentModel: realCs.currentModel)
+                ? (
+                    isBusy: false,
+                    configOptions: realCs.configOptions,
+                    availableCommands: mockSlashCommands,
+                    currentModel: realCs.currentModel,
+                    isLoadingAgent: false,
+                  )
                 : realCs;
             final isBusy = cs.isBusy;
             final configOptions = cs.configOptions;
@@ -834,13 +1198,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 .firstOrNull;
             final modelLabel = modelConfig != null
                 ? (modelConfig.currentValue.isNotEmpty
-                    ? modelConfig.currentValue
-                    : modelConfig.name.isNotEmpty
-                        ? modelConfig.name
-                        : null)
+                      ? modelConfig.currentValue
+                      : modelConfig.name.isNotEmpty
+                      ? modelConfig.name
+                      : null)
                 : (cs.currentModel?.isNotEmpty ?? false)
-                    ? cs.currentModel
-                    : ref.read(connectionProvider).agentInfo?.name;
+                ? cs.currentModel
+                : cs.isLoadingAgent
+                ? 'Loading model…'
+                : 'Model unavailable';
             final t = Theme.of(context);
 
             return Column(
@@ -849,7 +1215,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 if (_attachments.isNotEmpty)
                   Container(
                     height: 54,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: _attachments.length,
@@ -860,16 +1229,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           decoration: BoxDecoration(
                             color: t.colorScheme.surfaceContainerHigh,
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: t.colorScheme.outlineVariant),
+                            border: Border.all(
+                              color: t.colorScheme.outlineVariant,
+                            ),
                           ),
                           padding: const EdgeInsets.only(left: 10, right: 4),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(_iconForAttachment(att), size: 16, color: t.colorScheme.primary),
+                              Icon(
+                                _iconForAttachment(att),
+                                size: 16,
+                                color: t.colorScheme.primary,
+                              ),
                               const SizedBox(width: 8),
                               ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 120),
+                                constraints: const BoxConstraints(
+                                  maxWidth: 120,
+                                ),
                                 child: Text(
                                   att['name'] ?? 'file',
                                   style: t.textTheme.labelMedium,
@@ -879,7 +1256,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               const SizedBox(width: 4),
                               IconButton(
                                 icon: const Icon(Icons.close, size: 16),
-                                onPressed: () => setState(() => _attachments.removeAt(index)),
+                                onPressed: () => setState(
+                                  () => _attachments.removeAt(index),
+                                ),
                                 padding: EdgeInsets.zero,
                                 constraints: const BoxConstraints(),
                                 visualDensity: VisualDensity.compact,
@@ -894,24 +1273,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   valueListenable: _textController,
                   builder: (context, value, _) {
                     final text = value.text;
-                    final slashMatch =
-                        text.startsWith('/') ? text.substring(1) : null;
-                    if (slashMatch == null) {
+                    final slashMatch = text.startsWith('/')
+                        ? text.substring(1)
+                        : null;
+                    if (slashMatch == null || isBusy) {
                       return const SizedBox.shrink();
                     }
-                    final slashCommands =
-                        _filterSlashCommands(availableCommands, slashMatch);
+                    final slashCommands = _filterSlashCommands(
+                      availableCommands,
+                      slashMatch,
+                    );
                     if (slashCommands.isEmpty) {
                       return const SizedBox.shrink();
                     }
                     return Container(
-                      constraints: const BoxConstraints(maxHeight: 240),
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(context).height * 0.3,
+                      ),
                       margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                       decoration: BoxDecoration(
                         color: t.colorScheme.surfaceContainerHigh,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                          color: t.colorScheme.outlineVariant.withValues(alpha: 0.15),
+                          color: t.colorScheme.outlineVariant.withValues(
+                            alpha: 0.15,
+                          ),
                         ),
                         boxShadow: [
                           BoxShadow(
@@ -928,8 +1314,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           itemCount: slashCommands.length,
                           separatorBuilder: (_, __) => Divider(
                             height: 1,
-                            color: t.colorScheme.outlineVariant
-                                .withValues(alpha: 0.5),
+                            color: t.colorScheme.outlineVariant.withValues(
+                              alpha: 0.5,
+                            ),
                           ),
                           padding: EdgeInsets.zero,
                           itemBuilder: (ctx, i) {
@@ -942,8 +1329,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 _textController.text = '/${cmd.name} ';
                                 _textController.selection =
                                     TextSelection.collapsed(
-                                  offset: _textController.text.length,
-                                );
+                                      offset: _textController.text.length,
+                                    );
                                 // Keep keyboard focused on input after selecting slash command
                                 _focusNode.requestFocus();
                               },
@@ -1027,14 +1414,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           focusNode: _focusNode,
                           textInputAction: TextInputAction.send,
                           onSubmitted: (_) => _sendMessage(),
-                          readOnly: isBusy || daemonDown,
+                          readOnly: daemonDown,
                           minLines: 1,
                           maxLines: 6,
                           style: t.textTheme.bodyLarge,
                           decoration: InputDecoration(
-                            hintText: daemonDown ? 'Daemon not connected' : 'Message...',
+                            hintText: daemonDown
+                                ? 'Daemon not connected'
+                                : 'Message...',
                             hintStyle: t.textTheme.bodyLarge?.copyWith(
-                              color: t.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+                              color: t.colorScheme.onSurfaceVariant.withValues(
+                                alpha: 0.6,
+                              ),
                             ),
                             filled: true,
                             fillColor: t.colorScheme.surfaceContainerHigh,
@@ -1053,7 +1444,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             focusedBorder: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(24),
                               borderSide: BorderSide(
-                                color: t.colorScheme.primary.withValues(alpha: 0.45),
+                                color: t.colorScheme.primary.withValues(
+                                  alpha: 0.45,
+                                ),
                                 width: 1.4,
                               ),
                             ),
@@ -1075,40 +1468,60 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             switchOutCurve: Curves.easeInCubic,
                             transitionBuilder: (child, anim) => ScaleTransition(
                               scale: anim,
-                              child: FadeTransition(opacity: anim, child: child),
+                              child: FadeTransition(
+                                opacity: anim,
+                                child: child,
+                              ),
                             ),
                             child: isBusy
                                 ? IconButton.filled(
                                     key: const ValueKey('stop'),
                                     tooltip: 'Stop response',
                                     onPressed: () => ref
-                                        .read(chatProvider((
-                                          widget.sessionId,
-                                          widget.cwd))
-                                            .notifier)
+                                        .read(
+                                          chatProvider((
+                                            widget.sessionId,
+                                            widget.cwd,
+                                          )).notifier,
+                                        )
                                         .cancelResponse(),
-                                    icon: const Icon(Icons.stop_rounded, size: 22),
+                                    icon: const Icon(
+                                      Icons.stop_rounded,
+                                      size: 22,
+                                    ),
                                     style: IconButton.styleFrom(
-                                      backgroundColor: t.colorScheme.errorContainer,
-                                      foregroundColor: t.colorScheme.onErrorContainer,
+                                      backgroundColor:
+                                          t.colorScheme.errorContainer,
+                                      foregroundColor:
+                                          t.colorScheme.onErrorContainer,
                                     ),
                                   )
                                 : ValueListenableBuilder<TextEditingValue>(
                                     key: const ValueKey('send_builder'),
                                     valueListenable: _textController,
                                     builder: (context, value, _) {
-                                      final canSend = !daemonDown &&
+                                      final canSend =
+                                          !daemonDown &&
+                                          !isBusy &&
                                           (value.text.trim().isNotEmpty ||
                                               _attachments.isNotEmpty);
                                       return IconButton.filled(
                                         key: const ValueKey('send'),
-                                        onPressed: canSend ? _sendMessage : null,
-                                        icon: const Icon(Icons.arrow_upward, size: 22),
+                                        onPressed: canSend
+                                            ? _sendMessage
+                                            : null,
+                                        icon: const Icon(
+                                          Icons.arrow_upward,
+                                          size: 22,
+                                        ),
                                         style: IconButton.styleFrom(
-                                          backgroundColor: t.colorScheme.primary,
-                                          foregroundColor: t.colorScheme.onPrimary,
-                                          disabledBackgroundColor:
-                                              t.colorScheme.surfaceContainerHighest,
+                                          backgroundColor:
+                                              t.colorScheme.primary,
+                                          foregroundColor:
+                                              t.colorScheme.onPrimary,
+                                          disabledBackgroundColor: t
+                                              .colorScheme
+                                              .surfaceContainerHighest,
                                           disabledForegroundColor:
                                               t.colorScheme.onSurfaceVariant,
                                         ),
@@ -1124,15 +1537,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ],
             );
           },
-            ),
-          ),
+        ),
+      ),
     );
   }
 
-  Widget _buildModeSelector(
-    ThemeData theme,
-    ConfigOption opt,
-  ) {
+  Widget _buildModeSelector(ThemeData theme, ConfigOption opt) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
@@ -1159,9 +1569,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   showCheckmark: true,
                   onSelected: (_) {
                     ref
-                        .read(chatProvider(
-                                (widget.sessionId, widget.cwd))
-                            .notifier)
+                        .read(
+                          chatProvider((widget.sessionId, widget.cwd)).notifier,
+                        )
                         .setConfigOption(opt.id, v.value);
                   },
                 ),
@@ -1226,10 +1636,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 6),
                     child: DiffViewer(
-                      oldText: (c['oldText'] as String?) ??
+                      oldText:
+                          (c['oldText'] as String?) ??
                           (c['old_text'] as String?) ??
                           '',
-                      newText: (c['newText'] as String?) ??
+                      newText:
+                          (c['newText'] as String?) ??
                           (c['new_text'] as String?) ??
                           (c['unifiedDiff'] as String?) ??
                           '',
@@ -1263,9 +1675,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             onPressed: () {
               Navigator.of(ctx).pop();
               ref
-                  .read(chatProvider(
-                          (widget.sessionId, widget.cwd))
-                      .notifier)
+                  .read(chatProvider((widget.sessionId, widget.cwd)).notifier)
                   .dismissPermission();
             },
             child: const Text('Cancel'),
@@ -1277,9 +1687,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     onPressed: () {
                       Navigator.of(ctx).pop();
                       ref
-                          .read(chatProvider(
-                                  (widget.sessionId, widget.cwd))
-                              .notifier)
+                          .read(
+                            chatProvider((
+                              widget.sessionId,
+                              widget.cwd,
+                            )).notifier,
+                          )
                           .respondToPermission(opt.optionId);
                     },
                     child: Text(opt.name),
@@ -1288,9 +1701,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     onPressed: () {
                       Navigator.of(ctx).pop();
                       ref
-                          .read(chatProvider(
-                                  (widget.sessionId, widget.cwd))
-                              .notifier)
+                          .read(
+                            chatProvider((
+                              widget.sessionId,
+                              widget.cwd,
+                            )).notifier,
+                          )
                           .respondToPermission(opt.optionId);
                     },
                     child: Text(opt.name),
@@ -1329,8 +1745,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       width: 40,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: theme.colorScheme.onSurfaceVariant
-                            .withValues(alpha: 0.3),
+                        color: theme.colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.3,
+                        ),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
@@ -1375,18 +1792,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         children: [
                           ...opts.map((opt) {
                             return Padding(
-                              padding:
-                                  const EdgeInsets.only(bottom: AppSpacing.md),
+                              padding: const EdgeInsets.only(
+                                bottom: AppSpacing.md,
+                              ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
                                     opt.name,
-                                    style:
-                                        theme.textTheme.labelMedium?.copyWith(
-                                      color:
-                                          theme.colorScheme.onSurfaceVariant,
-                                    ),
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                          color: theme
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
                                   ),
                                   const SizedBox(height: 6),
                                   Wrap(
@@ -1400,10 +1819,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                         selected: selected,
                                         onSelected: (_) {
                                           ref2
-                                              .read(chatProvider((
-                                                      widget.sessionId,
-                                                      widget.cwd))
-                                                  .notifier)
+                                              .read(
+                                                chatProvider((
+                                                  widget.sessionId,
+                                                  widget.cwd,
+                                                )).notifier,
+                                              )
                                               .setConfigOption(opt.id, v.value);
                                         },
                                       );
@@ -1449,10 +1870,10 @@ class _SheetUsageBlock extends ConsumerWidget {
     if (snap == null || !snap.hasData) return const SizedBox.shrink();
 
     final fraction = snap.contextFraction;
-    final over = agentId != null &&
+    final over =
+        agentId != null &&
         ref.read(usageTrackerProvider.notifier).isOverThreshold(agentId);
-    final barColor =
-        over ? theme.colorScheme.error : theme.colorScheme.primary;
+    final barColor = over ? theme.colorScheme.error : theme.colorScheme.primary;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.md),
@@ -1488,8 +1909,7 @@ class _SheetUsageBlock extends ConsumerWidget {
               child: LinearProgressIndicator(
                 value: fraction,
                 minHeight: 6,
-                backgroundColor:
-                    theme.colorScheme.surfaceContainerHighest,
+                backgroundColor: theme.colorScheme.surfaceContainerHighest,
                 valueColor: AlwaysStoppedAnimation<Color>(barColor),
               ),
             ),
@@ -1498,6 +1918,50 @@ class _SheetUsageBlock extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _BufferedMessageBubble extends StatefulWidget {
+  final ChatMessage message;
+
+  const _BufferedMessageBubble({required this.message});
+
+  @override
+  State<_BufferedMessageBubble> createState() => _BufferedMessageBubbleState();
+}
+
+class _BufferedMessageBubbleState extends State<_BufferedMessageBubble> {
+  late ChatMessage _displayed;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _displayed = widget.message;
+  }
+
+  @override
+  void didUpdateWidget(covariant _BufferedMessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.message.isStreaming) {
+      _timer?.cancel();
+      _timer = null;
+      _displayed = widget.message;
+    } else {
+      _timer ??= Timer(const Duration(milliseconds: 33), () {
+        _timer = null;
+        if (mounted) setState(() => _displayed = widget.message);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MessageBubble(message: _displayed);
 }
 
 class _ModelChip extends StatelessWidget {
@@ -1517,8 +1981,7 @@ class _ModelChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
-            color: theme.colorScheme.secondaryContainer
-                .withValues(alpha: 0.6),
+            color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.6),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
