@@ -40,9 +40,11 @@ class ConfigOption {
       description: json['description'] as String?,
       category: json['category'] as String? ?? '',
       currentValue: json['currentValue'] as String? ?? '',
-      options: (json['options'] as List<dynamic>?)
-              ?.map((e) =>
-                  ConfigOptionValue.fromJson(e as Map<String, dynamic>))
+      options:
+          (json['options'] as List<dynamic>?)
+              ?.map(
+                (e) => ConfigOptionValue.fromJson(e as Map<String, dynamic>),
+              )
               .toList() ??
           [],
     );
@@ -99,7 +101,9 @@ class SlashCommand {
     return SlashCommand(
       name: json['name'] as String,
       description: json['description'] as String? ?? '',
-      inputHint: (json['input'] as Map<String, dynamic>?)?.let((m) => m['hint'] as String?),
+      inputHint: (json['input'] as Map<String, dynamic>?)?.let(
+        (m) => m['hint'] as String?,
+      ),
     );
   }
 
@@ -164,6 +168,8 @@ class ChatState {
   final String? currentModel;
   final String? currentMode;
   final bool isBusy;
+  final bool isLoadingAgent;
+  final String? agentLoadError;
   final List<SlashCommand> availableCommands;
   final PermissionRequest? permissionRequest;
 
@@ -173,6 +179,8 @@ class ChatState {
     this.currentModel,
     this.currentMode,
     this.isBusy = false,
+    this.isLoadingAgent = false,
+    this.agentLoadError,
     this.availableCommands = const [],
     this.permissionRequest,
   });
@@ -191,6 +199,8 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
   String? _timeoutMessageId;
   List<ConfigOption>? _pendingConfigs;
   Timer? _streamingTimer;
+  bool _agentLoading = false;
+  String? _agentLoadError;
 
   // Accumulated usage for the local /usage answer. Context figures come
   // from usage_update frames; token totals from prompt-result usage.
@@ -210,8 +220,10 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
   bool _wasBusy = false;
 
   ChatNotifier(this._ref, this._sessionId, this._cwd)
-      : super(const AsyncValue.loading()) {
-    debugPrint('[chat_provider] ChatNotifier created for session=$_sessionId cwd=$_cwd');
+    : super(const AsyncValue.loading()) {
+    debugPrint(
+      '[chat_provider] ChatNotifier created for session=$_sessionId cwd=$_cwd',
+    );
     _listenToRelay();
     _watchConnection();
     _loadSessionFromAgent();
@@ -228,7 +240,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
           // away are gone (relay is fire-and-forget). Re-load from the
           // agent so a mid-prompt stream resumes instead of freezing and
           // requiring a manual refresh.
-          debugPrint('[chat_provider] reconnected; resyncing session=$_sessionId');
+          debugPrint(
+            '[chat_provider] reconnected; resyncing session=$_sessionId',
+          );
           _loadSessionFromAgent();
           _syncState();
         }
@@ -242,7 +256,10 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
 
   void _logBusy(String label) {
     final pending = _pendingIds.toList();
-    final streaming = _buffer.where((m) => m.isStreaming).map((m) => m.id).toList();
+    final streaming = _buffer
+        .where((m) => m.isStreaming)
+        .map((m) => m.id)
+        .toList();
     debugPrint(
       '[ACP-DIAG] $label session=$_sessionId loadPending=$_loadPendingId pending=$pending streaming=$streaming isBusy=$_isBusy',
     );
@@ -254,8 +271,22 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
     if (!supportsLoad) {
       return;
     }
+    _agentLoading = true;
+    _agentLoadError = null;
+    if (_loaded) _syncState();
     final notifier = _ref.read(connectionProvider.notifier);
-    final id = await notifier.loadSession(_sessionId, _cwd);
+    late final int id;
+    try {
+      id = await notifier
+          .loadSession(_sessionId, _cwd)
+          .timeout(const Duration(seconds: 10));
+    } catch (e) {
+      _agentLoading = false;
+      _agentLoadError = 'Could not load agent session';
+      if (_loaded) _syncState();
+      return;
+    }
+    if (!mounted) return;
     _pendingIds.add(id);
     _loadPendingId = id;
     _logBusy('loadAgent');
@@ -292,7 +323,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
             if (sessions != null) {
               for (final s in sessions) {
                 if (s.id == _sessionId) {
-                  title = s.title?.isNotEmpty == true ? s.title! : 'Session ${s.id.substring(0, 8)}';
+                  title = s.title?.isNotEmpty == true
+                      ? s.title!
+                      : 'Session ${s.id.substring(0, 8)}';
                   body = s.cwd.isNotEmpty ? s.cwd : null;
                   break;
                 }
@@ -300,12 +333,15 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
             }
             if (body == null && _buffer.isNotEmpty) {
               final last = _buffer.lastWhere(
-                (m) => m.role == ChatMessageRole.assistant && m.content.isNotEmpty,
+                (m) =>
+                    m.role == ChatMessageRole.assistant && m.content.isNotEmpty,
                 orElse: () => _buffer.last,
               );
               final preview = last.content.trim().split('\n').first.trim();
               if (preview.isNotEmpty) {
-                body = preview.length > 80 ? '${preview.substring(0, 80)}…' : preview;
+                body = preview.length > 80
+                    ? '${preview.substring(0, 80)}…'
+                    : preview;
               }
             }
           } catch (_) {}
@@ -327,7 +363,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
   void _cleanOrphanedStream() {
     if (_buffer.any((m) => m.isStreaming) &&
         _pendingIds.where((id) => id != _loadPendingId).isEmpty) {
-      debugPrint('[ACP-DIAG] orphaned stream detected; finalizing session=$_sessionId');
+      debugPrint(
+        '[ACP-DIAG] orphaned stream detected; finalizing session=$_sessionId',
+      );
       _finalizeStreaming();
     }
   }
@@ -338,17 +376,23 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
   void _syncState() {
     if (!mounted) return;
     _logBusy('sync');
+    debugPrint(
+      '[chat_provider] _syncState: ${_buffer.length} messages, was loading=${state.isLoading}',
+    );
     final current = state.valueOrNull;
-    debugPrint('[chat_provider] _syncState: ${_buffer.length} messages, was loading=${state.isLoading}');
-    state = AsyncValue.data(ChatState(
-      messages: List.of(_buffer),
-      configOptions: current?.configOptions ?? [],
-      currentModel: current?.currentModel,
-      currentMode: current?.currentMode,
-      isBusy: _isBusy,
-      availableCommands: _slashCommands,
-      permissionRequest: _permissionRequest,
-    ));
+    state = AsyncValue.data(
+      ChatState(
+        messages: List.of(_buffer),
+        configOptions: current?.configOptions ?? [],
+        currentModel: current?.currentModel,
+        currentMode: current?.currentMode,
+        isBusy: _isBusy,
+        isLoadingAgent: _agentLoading,
+        agentLoadError: _agentLoadError,
+        availableCommands: _slashCommands,
+        permissionRequest: _permissionRequest,
+      ),
+    );
     _syncActiveAndNotify();
   }
 
@@ -377,28 +421,33 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
   void _syncConfigAndState(List<ConfigOption> configs) {
     final model = configs.where((c) => c.category == 'model').firstOrNull;
     final mode = configs.where((c) => c.category == 'mode').firstOrNull;
-    state = AsyncValue.data(ChatState(
-      messages: List.of(_buffer),
-      configOptions: configs,
-      currentModel: model?.currentValue,
-      currentMode: mode?.currentValue,
-      isBusy: _isBusy,
-      availableCommands: _slashCommands,
-      permissionRequest: _permissionRequest,
-    ));
+    state = AsyncValue.data(
+      ChatState(
+        messages: List.of(_buffer),
+        configOptions: configs,
+        currentModel: model?.currentValue,
+        currentMode: mode?.currentValue,
+        isBusy: _isBusy,
+        isLoadingAgent: _agentLoading,
+        agentLoadError: _agentLoadError,
+        availableCommands: _slashCommands,
+        permissionRequest: _permissionRequest,
+      ),
+    );
     _syncActiveAndNotify();
   }
 
   Future<void> loadMessages() async {
     try {
       final db = _ref.read(databaseProvider);
-      final rows = await db.getRecentMessages(_sessionId, limit: 5);
+      // Local history must not hold the entire chat screen in its loading
+      // state indefinitely (for example, if SQLite stalls during startup).
+      final rows = await db
+          .getRecentMessages(_sessionId, limit: 50)
+          .timeout(const Duration(seconds: 5));
       final dbMessages = rows.reversed.map(_dbRowToMessage).toList();
-      if (_buffer.isNotEmpty) {
-        _buffer.insertAll(0, dbMessages);
-      } else {
-        _buffer.addAll(dbMessages);
-      }
+      final known = _buffer.map((m) => m.id).toSet();
+      _buffer.insertAll(0, dbMessages.where((m) => !known.contains(m.id)));
     } catch (e) {
       debugPrint('[ACP-CHAT] _loadMessages error: $e');
     }
@@ -416,6 +465,8 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
         if (_loadPendingId != null && _pendingIds.contains(_loadPendingId)) {
           _pendingIds.remove(_loadPendingId);
           _loadPendingId = null;
+          _agentLoading = false;
+          _agentLoadError = 'Agent session is taking too long to load';
           _syncState();
         }
       });
@@ -441,15 +492,15 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       try {
         final list = jsonDecode(row.segmentsJson!) as List<dynamic>;
         segments = list
-            .map((e) =>
-                AssistantSegment.fromJson(e as Map<String, dynamic>))
+            .map((e) => AssistantSegment.fromJson(e as Map<String, dynamic>))
             .toList();
       } catch (_) {}
     }
     return ChatMessage(
       id: row.id,
-      role:
-          row.role == 'user' ? ChatMessageRole.user : ChatMessageRole.assistant,
+      role: row.role == 'user'
+          ? ChatMessageRole.user
+          : ChatMessageRole.assistant,
       content: row.content,
       segments: segments,
       isStreaming: false,
@@ -460,7 +511,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
   void _populateFromLoad(Map<String, dynamic> result) {
     try {
       final rawMessages = result['messages'] as List<dynamic>;
-      final maxMessages = rawMessages.length > 50 ? rawMessages.sublist(rawMessages.length - 50) : rawMessages;
+      final maxMessages = rawMessages.length > 50
+          ? rawMessages.sublist(rawMessages.length - 50)
+          : rawMessages;
       var added = false;
       for (final raw in maxMessages) {
         if (raw is! Map<String, dynamic>) continue;
@@ -485,15 +538,18 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
           }
         }
 
-        _buffer.add(ChatMessage(
-          id: id,
-          role: role,
-          content: content,
-          segments: segments,
-          isStreaming: false,
-          createdAt: (raw['createdAt'] as num?)?.toInt() ??
-              DateTime.now().millisecondsSinceEpoch,
-        ));
+        _buffer.add(
+          ChatMessage(
+            id: id,
+            role: role,
+            content: content,
+            segments: segments,
+            isStreaming: false,
+            createdAt:
+                (raw['createdAt'] as num?)?.toInt() ??
+                DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
         added = true;
       }
 
@@ -558,6 +614,10 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
           final wasLoad = msgId == _loadPendingId;
           if (wasLoad) {
             _loadPendingId = null;
+            _agentLoading = false;
+            _agentLoadError = msg['error'] == null
+                ? null
+                : 'Could not load agent session';
             final result = msg['result'] as Map<String, dynamic>?;
             if (result != null && result['messages'] is List) {
               _populateFromLoad(result);
@@ -572,16 +632,20 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
             final error = msg['error'] as Map<String, dynamic>?;
             final errorMsg = error?['message'] as String? ?? '';
             if (errorMsg.contains('session not found')) {
-              _buffer.add(ChatMessage(
-                id: _uuid.v4(),
-                role: ChatMessageRole.assistant,
-                content: 'This session no longer exists on the agent side.',
-                isStreaming: false,
-                createdAt: DateTime.now().millisecondsSinceEpoch,
-              ));
+              _buffer.add(
+                ChatMessage(
+                  id: _uuid.v4(),
+                  role: ChatMessageRole.assistant,
+                  content: 'This session no longer exists on the agent side.',
+                  isStreaming: false,
+                  createdAt: DateTime.now().millisecondsSinceEpoch,
+                ),
+              );
               _ref.read(sessionListProvider.notifier).deleteSession(_sessionId);
               _finalizeStreaming();
-              _ref.read(activeSessionsProvider.notifier).markInactive(_sessionId);
+              _ref
+                  .read(activeSessionsProvider.notifier)
+                  .markInactive(_sessionId);
               if (_loaded) _syncState();
               return;
             }
@@ -620,9 +684,12 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
         // (e.g. opencode's) would leak into another agent's chat (e.g.
         // cursor's), since all chats share this relay stream.
         final result = msg['result'] as Map<String, dynamic>?;
-        if (method == null && result != null && result['configOptions'] is List) {
+        if (method == null &&
+            result != null &&
+            result['configOptions'] is List) {
           final respSessionId = result['sessionId'] as String?;
-          final belongsToUs = respSessionId == _sessionId ||
+          final belongsToUs =
+              respSessionId == _sessionId ||
               (respSessionId == null && isOwnResponse);
           if (!belongsToUs) {
             return;
@@ -668,7 +735,6 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
     final text = _extractText(update['content']);
     final msgId = update['messageId'] as String?;
 
-
     switch (type) {
       case 'user_message_chunk':
         _finalizeStreaming();
@@ -682,10 +748,12 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
         break;
       case 'tool_call':
         _ensureAssistantMessage();
-        final toolTitle = (update['title'] as String?)?.trim().isNotEmpty == true
+        final toolTitle =
+            (update['title'] as String?)?.trim().isNotEmpty == true
             ? update['title'] as String
             : (update['kind'] as String? ?? 'tool call');
-        final newToolId = (update['toolCallId'] as String?) ??
+        final newToolId =
+            (update['toolCallId'] as String?) ??
             (update['tool_call_id'] as String?) ??
             (update['id'] as String?) ??
             '';
@@ -705,7 +773,8 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
             final map = c;
             final ctype = (map['type'] as String?)?.toLowerCase() ?? '';
             if (ctype == 'diff') {
-              final unified = map['unifiedDiff'] as String? ??
+              final unified =
+                  map['unifiedDiff'] as String? ??
                   map['unified_diff'] as String? ??
                   map['diff'] as String?;
               if (unified != null && unified.isNotEmpty) {
@@ -717,16 +786,19 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
               } else {
                 diffs.add({
                   'path': (map['path'] as String?) ?? '',
-                  'oldText': (map['oldText'] as String?) ??
+                  'oldText':
+                      (map['oldText'] as String?) ??
                       (map['old_text'] as String?) ??
                       '',
-                  'newText': (map['newText'] as String?) ??
+                  'newText':
+                      (map['newText'] as String?) ??
                       (map['new_text'] as String?) ??
                       '',
                 });
               }
             } else if (ctype == 'terminal') {
-              terminalId = (map['terminalId'] as String?) ??
+              terminalId =
+                  (map['terminalId'] as String?) ??
                   (map['terminal_id'] as String?);
               final termText = map['text'] as String?;
               if (termText != null && termText.isNotEmpty) {
@@ -749,20 +821,29 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
           }
         }
         final outText = textParts.join('\n');
-        final toolId = (update['toolCallId'] as String?) ??
+        final toolId =
+            (update['toolCallId'] as String?) ??
             (update['tool_call_id'] as String?) ??
             (update['id'] as String?) ??
             '';
         final toolStatus = update['status'] as String?;
-        _updateToolOutput(toolId, outText, toolStatus,
-            diffs: diffs, terminalId: terminalId);
+        _updateToolOutput(
+          toolId,
+          outText,
+          toolStatus,
+          diffs: diffs,
+          terminalId: terminalId,
+        );
         break;
       case 'plan':
         _ensureAssistantMessage();
         _addSegment(
           SegmentKind.plan,
           (update['entries'] as List<dynamic>?)
-                  ?.map((e) => (e as Map<String, dynamic>)['content'] as String? ?? '')
+                  ?.map(
+                    (e) =>
+                        (e as Map<String, dynamic>)['content'] as String? ?? '',
+                  )
                   .join('\n') ??
               'plan',
           '',
@@ -805,7 +886,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
         final usageAgentId = _agentIdForSession;
         if (usageAgentId != null) {
           try {
-            _ref.read(usageTrackerProvider.notifier).reportContext(
+            _ref
+                .read(usageTrackerProvider.notifier)
+                .reportContext(
                   usageAgentId,
                   used: _ctxUsed,
                   size: _ctxSize,
@@ -912,11 +995,13 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       final tail = segments.last;
       segments[segments.length - 1] = tail.copyWith(text: tail.text + delta);
     } else {
-      segments.add(AssistantSegment(
-        id: _uuid.v4(),
-        kind: SegmentKind.message,
-        text: delta,
-      ));
+      segments.add(
+        AssistantSegment(
+          id: _uuid.v4(),
+          kind: SegmentKind.message,
+          text: delta,
+        ),
+      );
     }
     return message.copyWith(segments: segments);
   }
@@ -931,11 +1016,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       final tail = segments.last;
       segments[segments.length - 1] = tail.copyWith(text: tail.text + text);
     } else {
-      segments.add(AssistantSegment(
-        id: _uuid.v4(),
-        kind: SegmentKind.thought,
-        text: text,
-      ));
+      segments.add(
+        AssistantSegment(id: _uuid.v4(), kind: SegmentKind.thought, text: text),
+      );
     }
     _buffer[_buffer.length - 1] = last.copyWith(segments: segments);
     _bumpStreamingTimer();
@@ -944,21 +1027,31 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
 
   void _ensureAssistantMessage() {
     if (_buffer.isEmpty || _buffer.last.role != ChatMessageRole.assistant) {
-      _buffer.add(ChatMessage(
-        id: _uuid.v4(),
-        role: ChatMessageRole.assistant,
-        content: '',
-        isStreaming: true,
-        createdAt: DateTime.now().millisecondsSinceEpoch,
-        segments: [],
-      ));
+      _buffer.add(
+        ChatMessage(
+          id: _uuid.v4(),
+          role: ChatMessageRole.assistant,
+          content: '',
+          isStreaming: true,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+          segments: [],
+        ),
+      );
       _bumpStreamingTimer();
     }
   }
 
-  void _updateToolOutput(String toolId, String outText, String? status,
-      {List<Map<String, String>> diffs = const [], String? terminalId}) {
-    if (outText.isEmpty && diffs.isEmpty && terminalId == null && status == null) {
+  void _updateToolOutput(
+    String toolId,
+    String outText,
+    String? status, {
+    List<Map<String, String>> diffs = const [],
+    String? terminalId,
+  }) {
+    if (outText.isEmpty &&
+        diffs.isEmpty &&
+        terminalId == null &&
+        status == null) {
       return;
     }
     bool applied = false;
@@ -971,15 +1064,17 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
             (toolId.isEmpty ? false : seg.id == toolId)) {
           final newMeta = Map<String, dynamic>.from(seg.metadata);
           if (outText.isNotEmpty) {
-            newMeta['output'] = ((newMeta['output'] as String?) ?? '') + outText;
+            newMeta['output'] =
+                ((newMeta['output'] as String?) ?? '') + outText;
           }
           if (status != null) {
             newMeta['status'] = status;
           }
           if (diffs.isNotEmpty) {
             final existing =
-                (newMeta['diffs'] as List<dynamic>?)?.cast<Map<String, String>>() ??
-                    [];
+                (newMeta['diffs'] as List<dynamic>?)
+                    ?.cast<Map<String, String>>() ??
+                [];
             newMeta['diffs'] = [...existing, ...diffs];
           }
           if (terminalId != null) {
@@ -1025,8 +1120,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
         if (status != null) merged['status'] = status;
         if (diffs.isNotEmpty) {
           final existing =
-              (merged['diffs'] as List<dynamic>?)?.cast<Map<String, String>>() ??
-                  [];
+              (merged['diffs'] as List<dynamic>?)
+                  ?.cast<Map<String, String>>() ??
+              [];
           merged['diffs'] = [...existing, ...diffs];
         }
         if (terminalId != null) merged['terminalId'] = terminalId;
@@ -1041,9 +1137,13 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
           metadata: meta,
         );
         _buffer[idx] = last.copyWith(
-            isStreaming: true, segments: [...last.segments, seg]);
+          isStreaming: true,
+          segments: [...last.segments, seg],
+        );
       }
-      debugPrint('[chat_provider] orphan tool_call_update attached toolId=$toolId');
+      debugPrint(
+        '[chat_provider] orphan tool_call_update attached toolId=$toolId',
+      );
     }
     _bumpStreamingTimer();
     _syncState();
@@ -1080,11 +1180,16 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       kind: kind,
       text: text,
     );
-    _buffer[_buffer.length - 1] = last.copyWith(segments: [...last.segments, seg]);
+    _buffer[_buffer.length - 1] = last.copyWith(
+      segments: [...last.segments, seg],
+    );
     _syncState();
   }
 
-  Future<void> sendMessage(String text, {List<Map<String, dynamic>>? extra}) async {
+  Future<void> sendMessage(
+    String text, {
+    List<Map<String, dynamic>>? extra,
+  }) async {
     if (await _answerLocalCommand(text)) return;
     final connection = _ref.read(connectionProvider);
     final notifier = _ref.read(connectionProvider.notifier);
@@ -1109,13 +1214,15 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
     );
 
     if (connection.channel == null || connection.state is! Connected) {
-      _buffer.add(ChatMessage(
-        id: _uuid.v4(),
-        role: ChatMessageRole.assistant,
-        content: 'Not connected to agent. Please check the relay/daemon.',
-        isStreaming: false,
-        createdAt: DateTime.now().millisecondsSinceEpoch,
-      ));
+      _buffer.add(
+        ChatMessage(
+          id: _uuid.v4(),
+          role: ChatMessageRole.assistant,
+          content: 'Not connected to agent. Please check the relay/daemon.',
+          isStreaming: false,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
       _finalizeStreaming();
       if (_loaded) _syncState();
       return;
@@ -1208,8 +1315,12 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       try {
         _ref
             .read(usageTrackerProvider.notifier)
-            .reportPromptUsage(usageAgentId,
-                input: input, output: output, cached: cached);
+            .reportPromptUsage(
+              usageAgentId,
+              input: input,
+              output: output,
+              cached: cached,
+            );
       } catch (_) {}
     }
   }
@@ -1254,13 +1365,15 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       debugPrint('[chat_provider] local command user-save error: $e');
     }
 
-    _buffer.add(ChatMessage(
-      id: _uuid.v4(),
-      role: ChatMessageRole.assistant,
-      content: _buildUsageCard(),
-      isStreaming: false,
-      createdAt: DateTime.now().millisecondsSinceEpoch,
-    ));
+    _buffer.add(
+      ChatMessage(
+        id: _uuid.v4(),
+        role: ChatMessageRole.assistant,
+        content: _buildUsageCard(),
+        isStreaming: false,
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
     _saveMessagesToDb();
     _finalizeStreaming();
     if (_loaded) _syncState();
@@ -1280,8 +1393,9 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
     var hasSessionUsage = _hasSessionUsage;
     try {
       final agentId = _agentIdForSession;
-      final snap =
-          agentId != null ? _ref.read(usageTrackerProvider).byAgent[agentId] : null;
+      final snap = agentId != null
+          ? _ref.read(usageTrackerProvider).byAgent[agentId]
+          : null;
       if (snap != null && snap.hasData) {
         ctxUsed = snap.ctxUsed;
         ctxSize = snap.ctxSize;
@@ -1297,13 +1411,15 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
     if (ctxUsed != null && ctxSize != null && ctxSize > 0) {
       final pct = ctxUsed / ctxSize * 100;
       lines.add(
-          'Context: ${_fmtNum(ctxUsed)} / ${_fmtNum(ctxSize)} (${pct.toStringAsFixed(1)}%)');
+        'Context: ${_fmtNum(ctxUsed)} / ${_fmtNum(ctxSize)} (${pct.toStringAsFixed(1)}%)',
+      );
     } else if (ctxUsed != null) {
       lines.add('Context used: ${_fmtNum(ctxUsed)}');
     }
     if (hasSessionUsage) {
       lines.add(
-          'Session: ${_fmtNum(sessInput)} in · ${_fmtNum(sessOutput)} out · ${_fmtNum(sessInput + sessOutput)} total');
+        'Session: ${_fmtNum(sessInput)} in · ${_fmtNum(sessOutput)} out · ${_fmtNum(sessInput + sessOutput)} total',
+      );
       if (sessCached > 0) {
         lines.add('Cached reads: ${_fmtNum(sessCached)}');
       }
@@ -1311,7 +1427,10 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
     if (costAmount != null) {
       final currency = costCurrency ?? '';
       lines.add(
-          currency == 'USD' ? 'Cost: \$$costAmount' : 'Cost: $costAmount $currency'.trim());
+        currency == 'USD'
+            ? 'Cost: \$$costAmount'
+            : 'Cost: $costAmount $currency'.trim(),
+      );
     }
     if (lines.length == 1) {
       return 'No usage data yet — the agent reports usage as it works. Send a message first, then try /usage again.';
@@ -1372,7 +1491,8 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       if (opt.currentValue == entry.value) continue;
       if (!opt.options.any((o) => o.value == entry.value)) continue;
       debugPrint(
-          '[chat_provider] re-applying saved ${opt.id}=${entry.value} for session=$_sessionId');
+        '[chat_provider] re-applying saved ${opt.id}=${entry.value} for session=$_sessionId',
+      );
       await setConfigOption(opt.id, entry.value);
       if (!mounted) return;
     }
@@ -1433,20 +1553,24 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       requestId: requestId ?? 0,
       title: toolCall?['title'] as String?,
       toolName: toolCall?['kind'] as String?,
-      toolContent: (toolCall?['content'] as List<dynamic>?)
+      toolContent:
+          (toolCall?['content'] as List<dynamic>?)
               ?.cast<Map<String, dynamic>>() ??
           const [],
-      options: rawOptions
+      options:
+          rawOptions
               ?.map((e) => PermissionOption.fromJson(e as Map<String, dynamic>))
               .toList() ??
           const [],
     );
-    state = AsyncValue.data(ChatState(
-      messages: List.of(_buffer),
-      isBusy: _isBusy,
-      availableCommands: _slashCommands,
-      permissionRequest: _permissionRequest,
-    ));
+    state = AsyncValue.data(
+      ChatState(
+        messages: List.of(_buffer),
+        isBusy: _isBusy,
+        availableCommands: _slashCommands,
+        permissionRequest: _permissionRequest,
+      ),
+    );
     _syncActiveAndNotify();
   }
 
@@ -1458,18 +1582,17 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       'jsonrpc': '2.0',
       'id': req.requestId,
       'result': {
-        'outcome': {
-          'outcome': 'selected',
-          'optionId': optionId,
-        },
+        'outcome': {'outcome': 'selected', 'optionId': optionId},
       },
     });
     _permissionRequest = null;
-    state = AsyncValue.data(ChatState(
-      messages: List.of(_buffer),
-      isBusy: _isBusy,
-      availableCommands: _slashCommands,
-    ));
+    state = AsyncValue.data(
+      ChatState(
+        messages: List.of(_buffer),
+        isBusy: _isBusy,
+        availableCommands: _slashCommands,
+      ),
+    );
     _syncActiveAndNotify();
   }
 
@@ -1485,11 +1608,13 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
       },
     });
     _permissionRequest = null;
-    state = AsyncValue.data(ChatState(
-      messages: List.of(_buffer),
-      isBusy: _isBusy,
-      availableCommands: _slashCommands,
-    ));
+    state = AsyncValue.data(
+      ChatState(
+        messages: List.of(_buffer),
+        isBusy: _isBusy,
+        availableCommands: _slashCommands,
+      ),
+    );
     _syncActiveAndNotify();
   }
 
@@ -1506,10 +1631,12 @@ class ChatNotifier extends StateNotifier<AsyncValue<ChatState>> {
   }
 }
 
-final chatProvider = StateNotifierProvider.family<
-    ChatNotifier, AsyncValue<ChatState>, (String, String)>(
-  (ref, key) {
-    final (sessionId, cwd) = key;
-    return ChatNotifier(ref, sessionId, cwd);
-  },
-);
+final chatProvider =
+    StateNotifierProvider.family<
+      ChatNotifier,
+      AsyncValue<ChatState>,
+      (String, String)
+    >((ref, key) {
+      final (sessionId, cwd) = key;
+      return ChatNotifier(ref, sessionId, cwd);
+    });
