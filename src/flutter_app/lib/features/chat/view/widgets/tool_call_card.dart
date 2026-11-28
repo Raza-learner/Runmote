@@ -26,38 +26,18 @@ class ToolCallCard extends StatefulWidget {
 
 class _ToolCallCardState extends State<ToolCallCard> {
   bool _expanded = false;
-  bool _autoExpanded = false;
-
-  bool get _hasDiffs => widget.diffs != null && widget.diffs!.isNotEmpty;
-
-  @override
-  void initState() {
-    super.initState();
-    // Auto-expand cards that carry diffs so code changes are visible
-    // inline (opencode-style) without extra taps.
-    if (_hasDiffs) {
-      _expanded = true;
-      _autoExpanded = true;
-    }
-  }
-
-  @override
-  void didUpdateWidget(ToolCallCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!_autoExpanded && _hasDiffs) {
-      _expanded = true;
-      _autoExpanded = true;
-    }
-  }
 
   IconData get _icon {
     final lower = widget.name.toLowerCase();
-    if (lower.contains('bash') || lower.contains('shell') || lower.contains('exec')) {
+    if (lower.contains('bash') ||
+        lower.contains('shell') ||
+        lower.contains('exec')) {
       return Icons.terminal;
     }
     if (lower.contains('read')) return Icons.file_open_outlined;
     if (lower.contains('write')) return Icons.edit_note;
-    if (lower.contains('glob') || lower.contains('search')) return Icons.folder_open;
+    if (lower.contains('glob') || lower.contains('search'))
+      return Icons.folder_open;
     if (lower.contains('python')) return Icons.code;
     return Icons.code;
   }
@@ -67,6 +47,10 @@ class _ToolCallCardState extends State<ToolCallCard> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final hasOutput = widget.output != null && widget.output!.isNotEmpty;
+    final hasDetails =
+        hasOutput ||
+        (widget.diffs?.isNotEmpty ?? false) ||
+        widget.terminalId != null;
     final showRunning = widget.isStreaming && !widget.isCompleted && !hasOutput;
 
     return Container(
@@ -96,23 +80,24 @@ class _ToolCallCardState extends State<ToolCallCard> {
         children: [
           Semantics(
             label: 'Tool: ${widget.name}',
-            hint: hasOutput
+            hint: hasDetails
                 ? (_expanded ? 'Tap to collapse' : 'Tap to expand')
                 : null,
-            button: hasOutput,
+            button: hasDetails,
             excludeSemantics: true,
             child: InkWell(
-              onTap: hasOutput ? () => setState(() => _expanded = !_expanded) : null,
+              onTap: hasDetails
+                  ? () => setState(() => _expanded = !_expanded)
+                  : null,
               borderRadius: BorderRadius.circular(8),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 child: Row(
                   children: [
-                    Icon(
-                      _icon,
-                      size: 14,
-                      color: theme.colorScheme.primary,
-                    ),
+                    Icon(_icon, size: 14, color: theme.colorScheme.primary),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -146,7 +131,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                           color: theme.colorScheme.tertiary,
                         ),
                       ),
-                    if (hasOutput)
+                    if (hasDetails)
                       Padding(
                         padding: const EdgeInsets.only(left: 4),
                         child: Icon(
@@ -178,14 +163,16 @@ class _ToolCallCardState extends State<ToolCallCard> {
                         ),
                       ),
                     if (widget.diffs != null)
-                      ...widget.diffs!.map((d) => Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: DiffViewer(
-                              oldText: d['oldText'] ?? '',
-                              newText: d['newText'] ?? '',
-                              filePath: d['path'],
-                            ),
-                          )),
+                      ...widget.diffs!.map(
+                        (d) => Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: DiffViewer(
+                            oldText: d['oldText'] ?? '',
+                            newText: d['newText'] ?? '',
+                            filePath: d['path'],
+                          ),
+                        ),
+                      ),
                     if (hasOutput && widget.terminalId == null)
                       Text(
                         widget.output!,

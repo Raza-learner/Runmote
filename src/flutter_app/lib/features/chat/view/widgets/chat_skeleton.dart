@@ -19,9 +19,10 @@ class _ChatSkeletonState extends State<ChatSkeleton>
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
-    _opacity = Tween<double>(begin: 0.45, end: 0.92).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
+    _opacity = Tween<double>(
+      begin: 0.45,
+      end: 0.92,
+    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
   }
 
   @override
@@ -40,7 +41,7 @@ class _ChatSkeletonState extends State<ChatSkeleton>
       liveRegion: true,
       child: FadeTransition(
         opacity: _opacity,
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -70,7 +71,8 @@ class _MessageRow extends StatelessWidget {
   final double widthFactor;
   final int lines;
 
-  const _MessageRow(this.base, {
+  const _MessageRow(
+    this.base, {
     required this.isUser,
     required this.widthFactor,
     required this.lines,
@@ -81,14 +83,13 @@ class _MessageRow extends StatelessWidget {
     final avatar = Container(
       width: 28,
       height: 28,
-      decoration: BoxDecoration(
-        color: base,
-        shape: BoxShape.circle,
-      ),
+      decoration: BoxDecoration(color: base, shape: BoxShape.circle),
     );
 
     final bubble = Column(
-      crossAxisAlignment: isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      crossAxisAlignment: isUser
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
       children: [
         Container(
           width: MediaQuery.of(context).size.width * widthFactor,
@@ -103,7 +104,9 @@ class _MessageRow extends StatelessWidget {
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+      mainAxisAlignment: isUser
+          ? MainAxisAlignment.end
+          : MainAxisAlignment.start,
       children: isUser
           ? [Flexible(child: bubble), const SizedBox(width: 8), avatar]
           : [avatar, const SizedBox(width: 8), Flexible(child: bubble)],

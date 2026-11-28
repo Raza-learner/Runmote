@@ -23,7 +23,6 @@ import '../../../core/demo/demo_data.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../shared/widgets/command_palette.dart';
 import '../../../shared/widgets/demo_banner.dart';
-import '../../../shared/widgets/daemon_offline_banner.dart';
 import '../../../shared/widgets/animated_background.dart';
 import 'widgets/chat_skeleton.dart';
 import 'widgets/message_bubble.dart';
@@ -44,6 +43,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _scrollController = ScrollController();
   final _focusNode = FocusNode();
   final _searchController = TextEditingController();
+  late final StateController<String?> _currentChatController;
   Timer? _draftTimer;
   bool _searchOpen = false;
   int _lastMessageCount = 0;
@@ -54,12 +54,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    _currentChatController = ref.read(currentChatSessionProvider.notifier);
     _title = _fallbackTitle(widget.cwd);
     _scrollController.addListener(_onScroll);
     _textController.addListener(_saveDraftSoon);
     _restoreDraft();
     Future.microtask(() {
-      ref.read(currentChatSessionProvider.notifier).state = widget.sessionId;
+      if (mounted) _currentChatController.state = widget.sessionId;
     });
   }
 
@@ -73,7 +74,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
       _textController.clear();
       _restoreDraft();
-      ref.read(currentChatSessionProvider.notifier).state = widget.sessionId;
+      _currentChatController.state = widget.sessionId;
       _title = _fallbackTitle(widget.cwd);
     }
   }
@@ -91,8 +92,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _draftTimer?.cancel();
     unawaited(_writeDraft(_draftKey, _textController.text));
     _searchController.dispose();
-    if (ref.read(currentChatSessionProvider) == widget.sessionId) {
-      ref.read(currentChatSessionProvider.notifier).state = null;
+    if (_currentChatController.state == widget.sessionId) {
+      _currentChatController.state = null;
     }
     _textController.dispose();
     _scrollController.dispose();
@@ -611,6 +612,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final agentName = ref.watch(
       connectionProvider.select((c) => c.agentInfo?.name),
     );
+    final connectionState = ref.watch(
+      connectionProvider.select((c) => c.state),
+    );
+    final status = connectionState is Reconnecting
+        ? 'Reconnecting'
+        : daemonDown
+        ? 'Offline'
+        : connectionState is Connecting
+        ? 'Connecting'
+        : connectionState is Connected
+        ? 'Connected'
+        : 'Offline';
 
     ref.listen(chatProvider((widget.sessionId, widget.cwd)), (previous, next) {
       final count = next.valueOrNull?.messages.length ?? 0;
@@ -651,19 +664,38 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         scrolledUnderElevation: 0,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               _title,
               style: theme.textTheme.titleMedium,
               overflow: TextOverflow.ellipsis,
             ),
-            if (agentName != null)
-              Text(
-                agentName,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+            Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: status == 'Connected'
+                        ? theme.colorScheme.tertiary
+                        : theme.colorScheme.error,
+                    shape: BoxShape.circle,
+                  ),
                 ),
-              ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '${agentName ?? 'Agent'} · $status',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
         leading: IconButton(
@@ -679,20 +711,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               _searchController.clear();
             }),
           ),
-          IconButton(
-            tooltip: 'Commands (Ctrl+K)',
-            icon: const Icon(Icons.auto_awesome_rounded),
-            onPressed: _openSlashPalette,
-          ),
-          IconButton(
-            icon: const Icon(Icons.close),
-            tooltip: 'Close session',
-            onPressed: () {
-              ref
-                  .read(connectionProvider.notifier)
-                  .closeSession(widget.sessionId);
-              context.pop();
+          PopupMenuButton<String>(
+            tooltip: 'Session options',
+            icon: const Icon(Icons.more_vert_rounded),
+            onSelected: (value) {
+              if (value == 'commands') {
+                _openSlashPalette();
+              } else if (value == 'close') {
+                ref
+                    .read(connectionProvider.notifier)
+                    .closeSession(widget.sessionId);
+                context.pop();
+              }
             },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'commands', child: Text('Commands')),
+              PopupMenuItem(value: 'close', child: Text('Close session')),
+            ],
           ),
         ],
       ),
@@ -704,6 +739,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             if (ref.watch(demoModeProvider) &&
                 demoSessionIds.contains(widget.sessionId))
               const DemoBanner(),
+            if (_searchOpen)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: TextField(
+                  controller: _searchController,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    hintText: 'Search this chat',
+                    prefixIcon: const Icon(Icons.search),
+                    isDense: true,
+                    filled: true,
+                    fillColor: theme.colorScheme.surfaceContainerLow,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
             Expanded(
               child: Consumer(
                 builder: (context, ref, child) {
@@ -735,7 +790,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         ? Column(
                             key: const ValueKey('skeleton'),
                             children: [
-                              if (daemonDown) const DaemonOfflineBanner(),
+                              if (daemonDown ||
+                                  connectionState is Reconnecting ||
+                                  connectionState is Failed)
+                                _ChatConnectionBanner(
+                                  reconnecting: connectionState is Reconnecting,
+                                  canRetry: connectionState is! Connected,
+                                  onRetry: () => unawaited(
+                                    ref
+                                        .read(connectionProvider.notifier)
+                                        .retryNow(),
+                                  ),
+                                ),
                               if (chatState.valueOrNull?.isLoadingAgent == true)
                                 const LinearProgressIndicator(minHeight: 2),
                               if (chatState.valueOrNull?.agentLoadError != null)
@@ -755,32 +821,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                     ),
                                   ],
                                 ),
-                              if (_searchOpen)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    16,
-                                    8,
-                                    16,
-                                    4,
-                                  ),
-                                  child: TextField(
-                                    controller: _searchController,
-                                    autofocus: true,
-                                    decoration: const InputDecoration(
-                                      hintText: 'Search this chat',
-                                      prefixIcon: Icon(Icons.search),
-                                      isDense: true,
-                                    ),
-                                    onChanged: (_) => setState(() {}),
-                                  ),
-                                ),
                               const Expanded(child: ChatSkeleton()),
                             ],
                           )
                         : Column(
                             key: const ValueKey('chat'),
                             children: [
-                              if (daemonDown) const DaemonOfflineBanner(),
+                              if (daemonDown ||
+                                  connectionState is Reconnecting ||
+                                  connectionState is Failed)
+                                _ChatConnectionBanner(
+                                  reconnecting: connectionState is Reconnecting,
+                                  canRetry: connectionState is! Connected,
+                                  onRetry: () => unawaited(
+                                    ref
+                                        .read(connectionProvider.notifier)
+                                        .retryNow(),
+                                  ),
+                                ),
                               Consumer(
                                 builder: (context, ref, child) {
                                   final isDemoCfg =
@@ -844,157 +902,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                                         )
                                                         .toList();
                                               if (messages.isEmpty) {
-                                                if (query.isNotEmpty)
-                                                  return const Center(
-                                                    child: Text(
-                                                      'No matching messages',
-                                                    ),
-                                                  );
-                                                final t = Theme.of(context);
-                                                return Center(
-                                                  child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.symmetric(
-                                                          horizontal: 48,
+                                                return _ChatStateView(
+                                                  icon: query.isEmpty
+                                                      ? Icons.code_rounded
+                                                      : Icons
+                                                            .search_off_rounded,
+                                                  title: query.isEmpty
+                                                      ? 'Ready to code'
+                                                      : 'No matching messages',
+                                                  description: query.isEmpty
+                                                      ? 'Ask about this project or describe a change to make.'
+                                                      : 'Try another search term.',
+                                                  actionLabel: query.isEmpty
+                                                      ? 'Write a message'
+                                                      : 'Clear search',
+                                                  onAction: query.isEmpty
+                                                      ? () => _focusNode
+                                                            .requestFocus()
+                                                      : () => setState(
+                                                          _searchController
+                                                              .clear,
                                                         ),
-                                                    child: Column(
-                                                      mainAxisAlignment:
-                                                          MainAxisAlignment
-                                                              .center,
-                                                      children: [
-                                                        Container(
-                                                          padding:
-                                                              const EdgeInsets.all(
-                                                                24,
-                                                              ),
-                                                          decoration: BoxDecoration(
-                                                            color:
-                                                                t.brightness ==
-                                                                    Brightness
-                                                                        .dark
-                                                                ? Colors.white
-                                                                      .withValues(
-                                                                        alpha:
-                                                                            0.05,
-                                                                      )
-                                                                : Colors.black
-                                                                      .withValues(
-                                                                        alpha:
-                                                                            0.03,
-                                                                      ),
-                                                            shape:
-                                                                BoxShape.circle,
-                                                          ),
-                                                          child: Icon(
-                                                            Icons
-                                                                .chat_bubble_outline_rounded,
-                                                            size: 64,
-                                                            color: t
-                                                                .colorScheme
-                                                                .onSurfaceVariant
-                                                                .withValues(
-                                                                  alpha: 0.5,
-                                                                ),
-                                                          ),
-                                                        ),
-                                                        const SizedBox(
-                                                          height: 24,
-                                                        ),
-                                                        Text(
-                                                          'Ready to help',
-                                                          style: t
-                                                              .textTheme
-                                                              .titleMedium
-                                                              ?.copyWith(
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w600,
-                                                              ),
-                                                        ),
-                                                        const SizedBox(
-                                                          height: 12,
-                                                        ),
-                                                        Text(
-                                                          'Type a message below to start your conversation with the agent.',
-                                                          style: t
-                                                              .textTheme
-                                                              .bodyMedium
-                                                              ?.copyWith(
-                                                                color: t
-                                                                    .colorScheme
-                                                                    .onSurfaceVariant
-                                                                    .withValues(
-                                                                      alpha:
-                                                                          0.7,
-                                                                    ),
-                                                                height: 1.5,
-                                                              ),
-                                                          textAlign:
-                                                              TextAlign.center,
-                                                        ),
-                                                        const SizedBox(
-                                                          height: 20,
-                                                        ),
-                                                        Wrap(
-                                                          spacing: 8,
-                                                          runSpacing: 8,
-                                                          alignment:
-                                                              WrapAlignment
-                                                                  .center,
-                                                          children: [
-                                                            for (final chip in const [
-                                                              (
-                                                                'Explain this repo',
-                                                                Icons
-                                                                    .description_outlined,
-                                                              ),
-                                                              (
-                                                                'Fix failing tests',
-                                                                Icons
-                                                                    .bug_report_outlined,
-                                                              ),
-                                                              (
-                                                                'Review last diff',
-                                                                Icons
-                                                                    .rate_review_outlined,
-                                                              ),
-                                                            ])
-                                                              ActionChip(
-                                                                avatar: Icon(
-                                                                  chip.$2,
-                                                                  size: 14,
-                                                                  color: t
-                                                                      .colorScheme
-                                                                      .primary,
-                                                                ),
-                                                                label: Text(
-                                                                  chip.$1,
-                                                                  style: const TextStyle(
-                                                                    fontSize:
-                                                                        12,
-                                                                    fontWeight:
-                                                                        FontWeight
-                                                                            .w500,
-                                                                  ),
-                                                                ),
-                                                                onPressed: () {
-                                                                  HapticFeedback.selectionClick();
-                                                                  _textController
-                                                                          .text =
-                                                                      chip.$1;
-                                                                  _textController
-                                                                      .selection = TextSelection.collapsed(
-                                                                    offset: _textController
-                                                                        .text
-                                                                        .length,
-                                                                  );
-                                                                },
-                                                              ),
-                                                          ],
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  ),
                                                 );
                                               }
                                               final reversedMessages = messages
@@ -1038,69 +966,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                                 ),
                                               );
                                             },
-                                            error: (e, _) {
-                                              final t = Theme.of(context);
-                                              return Center(
-                                                child: Padding(
-                                                  padding: const EdgeInsets.all(
-                                                    32,
-                                                  ),
-                                                  child: Column(
-                                                    mainAxisAlignment:
-                                                        MainAxisAlignment
-                                                            .center,
-                                                    children: [
-                                                      Icon(
-                                                        Icons.error_outline,
-                                                        size: 56,
-                                                        color:
-                                                            t.colorScheme.error,
-                                                      ),
-                                                      const SizedBox(
-                                                        height: 16,
-                                                      ),
-                                                      Text(
-                                                        'Could not load chat',
-                                                        style: t
-                                                            .textTheme
-                                                            .titleMedium,
-                                                      ),
-                                                      const SizedBox(height: 8),
-                                                      Text(
-                                                        e.toString(),
-                                                        textAlign:
-                                                            TextAlign.center,
-                                                        style: t
-                                                            .textTheme
-                                                            .bodyMedium
-                                                            ?.copyWith(
-                                                              color: t
-                                                                  .colorScheme
-                                                                  .onSurfaceVariant,
-                                                            ),
-                                                      ),
-                                                      const SizedBox(
-                                                        height: 16,
-                                                      ),
-                                                      FilledButton.tonal(
-                                                        onPressed: () => ref
-                                                            .read(
-                                                              chatProvider((
-                                                                widget
-                                                                    .sessionId,
-                                                                widget.cwd,
-                                                              )).notifier,
-                                                            )
-                                                            .loadMessages(),
-                                                        child: const Text(
-                                                          'Retry',
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              );
-                                            },
+                                            error: (e, _) => _ChatStateView(
+                                              icon: Icons.error_outline_rounded,
+                                              title: 'Could not load chat',
+                                              description: e.toString(),
+                                              actionLabel: 'Retry',
+                                              onAction: () => ref
+                                                  .read(
+                                                    chatProvider((
+                                                      widget.sessionId,
+                                                      widget.cwd,
+                                                    )).notifier,
+                                                  )
+                                                  .loadMessages(),
+                                            ),
                                           ) ??
                                           const Center(
                                             child: Text('Could not load chat'),
@@ -1144,399 +1023,407 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   Widget _buildInputArea(ThemeData theme, bool daemonDown) {
     return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(
-          top: BorderSide(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.12),
-          ),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 12,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
+      color: theme.colorScheme.surface,
       child: SafeArea(
         top: false,
-        child: Consumer(
-          builder: (context, ref, child) {
-            final isDemoInput =
-                ref.watch(demoModeProvider) &&
-                demoSessionIds.contains(widget.sessionId);
-            final realCs = ref.watch(
-              chatProvider((widget.sessionId, widget.cwd)).select(
-                (s) => (
-                  isBusy: s.valueOrNull?.isBusy ?? false,
-                  configOptions:
-                      s.valueOrNull?.configOptions ?? const <ConfigOption>[],
-                  availableCommands:
-                      s.valueOrNull?.availableCommands ??
-                      const <SlashCommand>[],
-                  currentModel: s.valueOrNull?.currentModel,
-                  isLoadingAgent: s.valueOrNull?.isLoadingAgent ?? false,
-                ),
-              ),
-            );
-            final cs = isDemoInput
-                ? (
-                    isBusy: false,
-                    configOptions: realCs.configOptions,
-                    availableCommands: mockSlashCommands,
-                    currentModel: realCs.currentModel,
-                    isLoadingAgent: false,
-                  )
-                : realCs;
-            final isBusy = cs.isBusy;
-            final configOptions = cs.configOptions;
-            final availableCommands = cs.availableCommands;
-
-            final modelConfig = configOptions
-                .where((c) => c.category == 'model')
-                .firstOrNull;
-            final modelLabel = modelConfig != null
-                ? (modelConfig.currentValue.isNotEmpty
-                      ? modelConfig.currentValue
-                      : modelConfig.name.isNotEmpty
-                      ? modelConfig.name
-                      : null)
-                : (cs.currentModel?.isNotEmpty ?? false)
-                ? cs.currentModel
-                : cs.isLoadingAgent
-                ? 'Loading model…'
-                : 'Model unavailable';
-            final t = Theme.of(context);
-
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_attachments.isNotEmpty)
-                  Container(
-                    height: 54,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _attachments.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, index) {
-                        final att = _attachments[index];
-                        return Container(
-                          decoration: BoxDecoration(
-                            color: t.colorScheme.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: t.colorScheme.outlineVariant,
-                            ),
-                          ),
-                          padding: const EdgeInsets.only(left: 10, right: 4),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _iconForAttachment(att),
-                                size: 16,
-                                color: t.colorScheme.primary,
-                              ),
-                              const SizedBox(width: 8),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 120,
-                                ),
-                                child: Text(
-                                  att['name'] ?? 'file',
-                                  style: t.textTheme.labelMedium,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              IconButton(
-                                icon: const Icon(Icons.close, size: 16),
-                                onPressed: () => setState(
-                                  () => _attachments.removeAt(index),
-                                ),
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          child: Consumer(
+            builder: (context, ref, child) {
+              final isDemoInput =
+                  ref.watch(demoModeProvider) &&
+                  demoSessionIds.contains(widget.sessionId);
+              final realCs = ref.watch(
+                chatProvider((widget.sessionId, widget.cwd)).select(
+                  (s) => (
+                    isBusy: s.valueOrNull?.isBusy ?? false,
+                    configOptions:
+                        s.valueOrNull?.configOptions ?? const <ConfigOption>[],
+                    availableCommands:
+                        s.valueOrNull?.availableCommands ??
+                        const <SlashCommand>[],
+                    currentModel: s.valueOrNull?.currentModel,
+                    isLoadingAgent: s.valueOrNull?.isLoadingAgent ?? false,
                   ),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _textController,
-                  builder: (context, value, _) {
-                    final text = value.text;
-                    final slashMatch = text.startsWith('/')
-                        ? text.substring(1)
-                        : null;
-                    if (slashMatch == null || isBusy) {
-                      return const SizedBox.shrink();
-                    }
-                    final slashCommands = _filterSlashCommands(
-                      availableCommands,
-                      slashMatch,
-                    );
-                    if (slashCommands.isEmpty) {
-                      return const SizedBox.shrink();
-                    }
-                    return Container(
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.sizeOf(context).height * 0.3,
-                      ),
-                      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                      decoration: BoxDecoration(
-                        color: t.colorScheme.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: t.colorScheme.outlineVariant.withValues(
-                            alpha: 0.15,
-                          ),
+                ),
+              );
+              final cs = isDemoInput
+                  ? (
+                      isBusy: false,
+                      configOptions: realCs.configOptions,
+                      availableCommands: mockSlashCommands,
+                      currentModel: realCs.currentModel,
+                      isLoadingAgent: false,
+                    )
+                  : realCs;
+              final isBusy = cs.isBusy;
+              final configOptions = cs.configOptions;
+              final availableCommands = cs.availableCommands;
+
+              final modelConfig = configOptions
+                  .where((c) => c.category == 'model')
+                  .firstOrNull;
+              final modelLabel = modelConfig != null
+                  ? (modelConfig.currentValue.isNotEmpty
+                        ? modelConfig.currentValue
+                        : modelConfig.name.isNotEmpty
+                        ? modelConfig.name
+                        : null)
+                  : (cs.currentModel?.isNotEmpty ?? false)
+                  ? cs.currentModel
+                  : cs.isLoadingAgent
+                  ? 'Loading model…'
+                  : 'Model unavailable';
+              final t = Theme.of(context);
+
+              return Container(
+                decoration: BoxDecoration(
+                  color: t.colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: t.colorScheme.outlineVariant.withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_attachments.isNotEmpty)
+                      Container(
+                        height: 54,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
                         ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.12),
-                            blurRadius: 16,
-                            offset: const Offset(0, -4),
-                          ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
                         child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: slashCommands.length,
-                          separatorBuilder: (_, __) => Divider(
-                            height: 1,
-                            color: t.colorScheme.outlineVariant.withValues(
-                              alpha: 0.5,
-                            ),
-                          ),
-                          padding: EdgeInsets.zero,
-                          itemBuilder: (ctx, i) {
-                            final cmd = slashCommands[i];
-                            final hint = cmd.inputHint != null
-                                ? ' ${cmd.inputHint}'
-                                : '';
-                            return InkWell(
-                              onTap: () {
-                                _textController.text = '/${cmd.name} ';
-                                _textController.selection =
-                                    TextSelection.collapsed(
-                                      offset: _textController.text.length,
-                                    );
-                                // Keep keyboard focused on input after selecting slash command
-                                _focusNode.requestFocus();
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 12,
+                          scrollDirection: Axis.horizontal,
+                          itemCount: _attachments.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 8),
+                          itemBuilder: (context, index) {
+                            final att = _attachments[index];
+                            return Container(
+                              decoration: BoxDecoration(
+                                color: t.colorScheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: t.colorScheme.outlineVariant,
                                 ),
-                                child: Row(
-                                  children: [
-                                    Text(
-                                      '/${cmd.name}',
-                                      style: t.textTheme.labelLarge?.copyWith(
-                                        color: t.colorScheme.primary,
-                                        fontWeight: FontWeight.bold,
-                                        fontFamily: 'monospace',
-                                      ),
+                              ),
+                              padding: const EdgeInsets.only(
+                                left: 10,
+                                right: 4,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _iconForAttachment(att),
+                                    size: 16,
+                                    color: t.colorScheme.primary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 120,
                                     ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        '${cmd.description}$hint',
-                                        style: t.textTheme.bodyMedium?.copyWith(
-                                          color: t.colorScheme.onSurfaceVariant,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
+                                    child: Text(
+                                      att['name'] ?? 'file',
+                                      style: t.textTheme.labelMedium,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  IconButton(
+                                    icon: const Icon(Icons.close, size: 16),
+                                    onPressed: () => setState(
+                                      () => _attachments.removeAt(index),
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ],
                               ),
                             );
                           },
                         ),
                       ),
-                    );
-                  },
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
-                  child: Row(
-                    children: [
-                      if (modelLabel != null)
-                        _ModelChip(
-                          label: modelLabel,
-                          onTap: () => _showConfigSheet(context),
-                        ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 10),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: Material(
-                          color: t.colorScheme.surfaceContainerHighest,
-                          shape: const CircleBorder(),
-                          clipBehavior: Clip.antiAlias,
-                          child: IconButton(
-                            onPressed: (isBusy || daemonDown)
-                                ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    _showAttachmentOptions();
-                                  },
-                            icon: const Icon(Icons.add_rounded, size: 22),
-                            color: t.colorScheme.onSurfaceVariant,
-                            tooltip: 'Attach file',
-                            visualDensity: VisualDensity.compact,
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _textController,
+                      builder: (context, value, _) {
+                        final text = value.text;
+                        final slashMatch = text.startsWith('/')
+                            ? text.substring(1)
+                            : null;
+                        if (slashMatch == null || isBusy) {
+                          return const SizedBox.shrink();
+                        }
+                        final slashCommands = _filterSlashCommands(
+                          availableCommands,
+                          slashMatch,
+                        );
+                        if (slashCommands.isEmpty) {
+                          return const SizedBox.shrink();
+                        }
+                        return Container(
+                          constraints: BoxConstraints(
+                            maxHeight:
+                                ((MediaQuery.sizeOf(context).height -
+                                            MediaQuery.viewInsetsOf(
+                                              context,
+                                            ).bottom) *
+                                        0.25)
+                                    .clamp(80.0, 180.0),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: TextField(
-                          controller: _textController,
-                          focusNode: _focusNode,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => _sendMessage(),
-                          readOnly: daemonDown,
-                          minLines: 1,
-                          maxLines: 6,
-                          style: t.textTheme.bodyLarge,
-                          decoration: InputDecoration(
-                            hintText: daemonDown
-                                ? 'Daemon not connected'
-                                : 'Message...',
-                            hintStyle: t.textTheme.bodyLarge?.copyWith(
-                              color: t.colorScheme.onSurfaceVariant.withValues(
-                                alpha: 0.6,
+                          margin: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                          decoration: BoxDecoration(
+                            color: t.colorScheme.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: t.colorScheme.outlineVariant.withValues(
+                                alpha: 0.15,
                               ),
                             ),
-                            filled: true,
-                            fillColor: t.colorScheme.surfaceContainerHigh,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 12,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(24),
-                              borderSide: BorderSide.none,
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(24),
-                              borderSide: BorderSide.none,
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(24),
-                              borderSide: BorderSide(
-                                color: t.colorScheme.primary.withValues(
-                                  alpha: 0.45,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.12),
+                                blurRadius: 16,
+                                offset: const Offset(0, -4),
+                              ),
+                            ],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: slashCommands.length,
+                              separatorBuilder: (_, __) => Divider(
+                                height: 1,
+                                color: t.colorScheme.outlineVariant.withValues(
+                                  alpha: 0.5,
                                 ),
-                                width: 1.4,
+                              ),
+                              padding: EdgeInsets.zero,
+                              itemBuilder: (ctx, i) {
+                                final cmd = slashCommands[i];
+                                final hint = cmd.inputHint != null
+                                    ? ' ${cmd.inputHint}'
+                                    : '';
+                                return InkWell(
+                                  onTap: () {
+                                    _textController.text = '/${cmd.name} ';
+                                    _textController.selection =
+                                        TextSelection.collapsed(
+                                          offset: _textController.text.length,
+                                        );
+                                    // Keep keyboard focused on input after selecting slash command
+                                    _focusNode.requestFocus();
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 12,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Text(
+                                          '/${cmd.name}',
+                                          style: t.textTheme.labelLarge
+                                              ?.copyWith(
+                                                color: t.colorScheme.primary,
+                                                fontWeight: FontWeight.bold,
+                                                fontFamily: 'monospace',
+                                              ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Text(
+                                            '${cmd.description}$hint',
+                                            style: t.textTheme.bodyMedium
+                                                ?.copyWith(
+                                                  color: t
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+                      child: Row(
+                        children: [
+                          if (modelLabel != null)
+                            _ModelChip(
+                              label: modelLabel,
+                              onTap: () => _showConfigSheet(context),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: Material(
+                              color: t.colorScheme.surfaceContainerHighest,
+                              shape: const CircleBorder(),
+                              clipBehavior: Clip.antiAlias,
+                              child: IconButton(
+                                onPressed: (isBusy || daemonDown)
+                                    ? null
+                                    : () {
+                                        HapticFeedback.selectionClick();
+                                        _showAttachmentOptions();
+                                      },
+                                icon: const Icon(Icons.add_rounded, size: 22),
+                                color: t.colorScheme.onSurfaceVariant,
+                                tooltip: 'Attach file',
+                                visualDensity: VisualDensity.compact,
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      // Stop / Send: `isBusy` must drive the switch directly so
-                      // the button flips the moment the assistant starts
-                      // streaming, even if the text field hasn't changed.
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: SizedBox(
-                          width: 46,
-                          height: 46,
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 220),
-                            switchInCurve: Curves.easeOutCubic,
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (child, anim) => ScaleTransition(
-                              scale: anim,
-                              child: FadeTransition(
-                                opacity: anim,
-                                child: child,
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: TextField(
+                              controller: _textController,
+                              focusNode: _focusNode,
+                              textInputAction: TextInputAction.newline,
+                              readOnly: daemonDown,
+                              minLines: 1,
+                              maxLines:
+                                  MediaQuery.viewInsetsOf(context).bottom > 0
+                                  ? 2
+                                  : 5,
+                              style: t.textTheme.bodyLarge,
+                              decoration: InputDecoration(
+                                hintText: daemonDown
+                                    ? 'Daemon not connected'
+                                    : 'Message...',
+                                hintStyle: t.textTheme.bodyLarge?.copyWith(
+                                  color: t.colorScheme.onSurfaceVariant
+                                      .withValues(alpha: 0.6),
+                                ),
+                                filled: false,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 12,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                  borderSide: BorderSide.none,
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                  borderSide: BorderSide.none,
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                  borderSide: BorderSide.none,
+                                ),
                               ),
                             ),
-                            child: isBusy
-                                ? IconButton.filled(
-                                    key: const ValueKey('stop'),
-                                    tooltip: 'Stop response',
-                                    onPressed: () => ref
-                                        .read(
-                                          chatProvider((
-                                            widget.sessionId,
-                                            widget.cwd,
-                                          )).notifier,
-                                        )
-                                        .cancelResponse(),
-                                    icon: const Icon(
-                                      Icons.stop_rounded,
-                                      size: 22,
+                          ),
+                          const SizedBox(width: 8),
+                          // Stop / Send: `isBusy` must drive the switch directly so
+                          // the button flips the moment the assistant starts
+                          // streaming, even if the text field hasn't changed.
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: SizedBox(
+                              width: 46,
+                              height: 46,
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 220),
+                                switchInCurve: Curves.easeOutCubic,
+                                switchOutCurve: Curves.easeInCubic,
+                                transitionBuilder: (child, anim) =>
+                                    ScaleTransition(
+                                      scale: anim,
+                                      child: FadeTransition(
+                                        opacity: anim,
+                                        child: child,
+                                      ),
                                     ),
-                                    style: IconButton.styleFrom(
-                                      backgroundColor:
-                                          t.colorScheme.errorContainer,
-                                      foregroundColor:
-                                          t.colorScheme.onErrorContainer,
-                                    ),
-                                  )
-                                : ValueListenableBuilder<TextEditingValue>(
-                                    key: const ValueKey('send_builder'),
-                                    valueListenable: _textController,
-                                    builder: (context, value, _) {
-                                      final canSend =
-                                          !daemonDown &&
-                                          !isBusy &&
-                                          (value.text.trim().isNotEmpty ||
-                                              _attachments.isNotEmpty);
-                                      return IconButton.filled(
-                                        key: const ValueKey('send'),
-                                        onPressed: canSend
-                                            ? _sendMessage
-                                            : null,
+                                child: isBusy
+                                    ? IconButton.filled(
+                                        key: const ValueKey('stop'),
+                                        tooltip: 'Stop response',
+                                        onPressed: () => ref
+                                            .read(
+                                              chatProvider((
+                                                widget.sessionId,
+                                                widget.cwd,
+                                              )).notifier,
+                                            )
+                                            .cancelResponse(),
                                         icon: const Icon(
-                                          Icons.arrow_upward,
+                                          Icons.stop_rounded,
                                           size: 22,
                                         ),
                                         style: IconButton.styleFrom(
                                           backgroundColor:
-                                              t.colorScheme.primary,
+                                              t.colorScheme.errorContainer,
                                           foregroundColor:
-                                              t.colorScheme.onPrimary,
-                                          disabledBackgroundColor: t
-                                              .colorScheme
-                                              .surfaceContainerHighest,
-                                          disabledForegroundColor:
-                                              t.colorScheme.onSurfaceVariant,
+                                              t.colorScheme.onErrorContainer,
                                         ),
-                                      );
-                                    },
-                                  ),
+                                      )
+                                    : ValueListenableBuilder<TextEditingValue>(
+                                        key: const ValueKey('send_builder'),
+                                        valueListenable: _textController,
+                                        builder: (context, value, _) {
+                                          final canSend =
+                                              !daemonDown &&
+                                              !isBusy &&
+                                              (value.text.trim().isNotEmpty ||
+                                                  _attachments.isNotEmpty);
+                                          return IconButton.filled(
+                                            key: const ValueKey('send'),
+                                            onPressed: canSend
+                                                ? _sendMessage
+                                                : null,
+                                            icon: const Icon(
+                                              Icons.arrow_upward,
+                                              size: 22,
+                                            ),
+                                            style: IconButton.styleFrom(
+                                              backgroundColor:
+                                                  t.colorScheme.primary,
+                                              foregroundColor:
+                                                  t.colorScheme.onPrimary,
+                                              disabledBackgroundColor: t
+                                                  .colorScheme
+                                                  .surfaceContainerHighest,
+                                              disabledForegroundColor: t
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                          );
+                                        },
+                                      ),
+                              ),
+                            ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );
@@ -1845,6 +1732,129 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _ChatConnectionBanner extends StatelessWidget {
+  final bool reconnecting;
+  final bool canRetry;
+  final VoidCallback onRetry;
+
+  const _ChatConnectionBanner({
+    required this.reconnecting,
+    required this.canRetry,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            reconnecting ? Icons.sync_rounded : Icons.cloud_off_rounded,
+            size: 20,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  reconnecting ? 'Reconnecting' : 'Connection offline',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  reconnecting
+                      ? 'Trying to restore the session.'
+                      : 'Run runmote on your computer to reconnect.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (canRetry)
+            TextButton(onPressed: onRetry, child: const Text('Retry')),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChatStateView extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String description;
+  final String actionLabel;
+  final VoidCallback onAction;
+
+  const _ChatStateView({
+    required this.icon,
+    required this.title,
+    required this.description,
+    required this.actionLabel,
+    required this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 340),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Icon(icon, size: 28, color: theme.colorScheme.primary),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                description,
+                textAlign: TextAlign.center,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 18),
+              FilledButton.tonal(onPressed: onAction, child: Text(actionLabel)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

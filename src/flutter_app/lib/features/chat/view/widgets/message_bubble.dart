@@ -22,7 +22,7 @@ class MessageBubble extends StatelessWidget {
     // User: compact bubble on the right (like iMessage).
     if (isUser) {
       return Padding(
-        padding: const EdgeInsets.only(bottom: 14, left: 48),
+        padding: const EdgeInsets.only(bottom: 18, left: 40),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.end,
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -44,7 +44,10 @@ class MessageBubble extends StatelessWidget {
                         bottomRight: Radius.circular(4),
                       ),
                     ),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
                     child: Text(
                       message.content,
                       style: TextStyle(
@@ -61,15 +64,15 @@ class MessageBubble extends StatelessWidget {
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 11,
                         letterSpacing: 0.3,
-                        color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
+                        color: theme.colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.65,
+                        ),
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            _MessageAvatar(isUser: true),
           ],
         ),
       );
@@ -82,56 +85,79 @@ class MessageBubble extends StatelessWidget {
     // so text and tool calls render inline where they actually happened. Older
     // persisted messages have no `message` segments; for those we fall back to
     // rendering `content` first and the remaining segments below it.
-    final hasInlineSegments =
-        message.segments.any((s) => s.kind == SegmentKind.message);
+    final hasInlineSegments = message.segments.any(
+      (s) => s.kind == SegmentKind.message,
+    );
     return Padding(
-      padding: const EdgeInsets.only(bottom: 20, left: 4, right: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (hasInlineSegments)
-            ..._buildInlineSegments(theme)
-          else ...[
-            if (message.content.isNotEmpty)
-              SelectionArea(
-                child: SafeMarkdownBody(
-                  data: message.content,
-                  theme: theme,
-                ),
-              ),
-            if (message.segments.isNotEmpty)
+      padding: const EdgeInsets.only(bottom: 24),
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: _buildSegments(theme),
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 16,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      'Agent',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.onSurface,
+                      ),
+                    ),
+                    if (message.isStreaming) ...[
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.5,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    Text(
+                      _formatTime(message.createdAt),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 11,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-          ],
-          if (message.isStreaming)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: theme.colorScheme.primary.withValues(alpha: 0.7),
-                ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.only(top: 6, left: 2),
-            child: Text(
-              _formatTime(message.createdAt),
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 11,
-                letterSpacing: 0.3,
-                color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
-              ),
-            ),
+              if (hasInlineSegments)
+                ..._buildInlineSegments(theme)
+              else ...[
+                if (message.content.isNotEmpty)
+                  SelectionArea(
+                    child: SafeMarkdownBody(
+                      data: message.content,
+                      theme: theme,
+                    ),
+                  ),
+                if (message.segments.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: _buildSegments(theme),
+                    ),
+                  ),
+              ],
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -144,11 +170,13 @@ class MessageBubble extends StatelessWidget {
 
     void flushTools() {
       if (toolCalls.isNotEmpty) {
-        result.add(ToolCallGroup(
-          key: ValueKey('tools_${toolCalls.first.id}'),
-          segments: List.unmodifiable(toolCalls),
-          isStreaming: message.isStreaming,
-        ));
+        result.add(
+          ToolCallGroup(
+            key: ValueKey('tools_${toolCalls.first.id}'),
+            segments: List.unmodifiable(toolCalls),
+            isStreaming: message.isStreaming,
+          ),
+        );
         toolCalls.clear();
       }
     }
@@ -158,29 +186,35 @@ class MessageBubble extends StatelessWidget {
         case SegmentKind.message:
           flushTools();
           if (seg.text.isNotEmpty) {
-            result.add(SelectionArea(
-              child: SafeMarkdownBody(data: seg.text, theme: theme),
-            ));
+            result.add(
+              SelectionArea(
+                child: SafeMarkdownBody(data: seg.text, theme: theme),
+              ),
+            );
           }
           break;
         case SegmentKind.thought:
           flushTools();
-          result.add(ThinkingSection(
-            key: PageStorageKey('thought_${seg.id}'),
-            text: seg.text,
-            isStreaming: message.isStreaming,
-          ));
+          result.add(
+            ThinkingSection(
+              key: PageStorageKey('thought_${seg.id}'),
+              text: seg.text,
+              isStreaming: message.isStreaming,
+            ),
+          );
           break;
         case SegmentKind.toolCall:
           toolCalls.add(seg);
           break;
         case SegmentKind.plan:
           flushTools();
-          result.add(_PlanSection(
-            key: ValueKey('plan_${seg.id}'),
-            text: seg.text,
-            isStreaming: message.isStreaming,
-          ));
+          result.add(
+            _PlanSection(
+              key: ValueKey('plan_${seg.id}'),
+              text: seg.text,
+              isStreaming: message.isStreaming,
+            ),
+          );
           break;
       }
     }
@@ -194,11 +228,13 @@ class MessageBubble extends StatelessWidget {
 
     void flushTools() {
       if (toolCalls.isNotEmpty) {
-        result.add(ToolCallGroup(
-          key: ValueKey('tools_${toolCalls.first.id}'),
-          segments: List.unmodifiable(toolCalls),
-          isStreaming: message.isStreaming,
-        ));
+        result.add(
+          ToolCallGroup(
+            key: ValueKey('tools_${toolCalls.first.id}'),
+            segments: List.unmodifiable(toolCalls),
+            isStreaming: message.isStreaming,
+          ),
+        );
         toolCalls.clear();
       }
     }
@@ -208,11 +244,13 @@ class MessageBubble extends StatelessWidget {
         toolCalls.add(seg);
       } else if (seg.kind == SegmentKind.plan) {
         flushTools();
-        result.add(_PlanSection(
-          key: ValueKey('plan_${seg.id}'),
-          text: seg.text,
-          isStreaming: message.isStreaming,
-        ));
+        result.add(
+          _PlanSection(
+            key: ValueKey('plan_${seg.id}'),
+            text: seg.text,
+            isStreaming: message.isStreaming,
+          ),
+        );
       } else {
         flushTools();
         result.add(_buildSegment(seg, theme));
@@ -262,18 +300,32 @@ MarkdownStyleSheet _markdownStyle(ThemeData theme) {
   final cs = theme.colorScheme;
   final isDark = theme.brightness == Brightness.dark;
   return MarkdownStyleSheet(
-    p: TextStyle(fontSize: 15, color: cs.onSurface, height: 1.6, letterSpacing: 0.1),
+    p: TextStyle(
+      fontSize: 15,
+      color: cs.onSurface,
+      height: 1.6,
+      letterSpacing: 0.1,
+    ),
     pPadding: const EdgeInsets.only(bottom: 8),
     h1: TextStyle(
-      fontSize: 20, fontWeight: FontWeight.bold, color: cs.onSurface, height: 1.3,
+      fontSize: 20,
+      fontWeight: FontWeight.bold,
+      color: cs.onSurface,
+      height: 1.3,
     ),
     h1Padding: const EdgeInsets.only(top: 16, bottom: 8),
     h2: TextStyle(
-      fontSize: 18, fontWeight: FontWeight.bold, color: cs.onSurface, height: 1.3,
+      fontSize: 18,
+      fontWeight: FontWeight.bold,
+      color: cs.onSurface,
+      height: 1.3,
     ),
     h2Padding: const EdgeInsets.only(top: 14, bottom: 6),
     h3: TextStyle(
-      fontSize: 16, fontWeight: FontWeight.bold, color: cs.onSurface, height: 1.3,
+      fontSize: 16,
+      fontWeight: FontWeight.bold,
+      color: cs.onSurface,
+      height: 1.3,
     ),
     h3Padding: const EdgeInsets.only(top: 12, bottom: 6),
     code: TextStyle(
@@ -296,14 +348,25 @@ MarkdownStyleSheet _markdownStyle(ThemeData theme) {
     blockquotePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     blockquoteDecoration: BoxDecoration(
       border: Border(left: BorderSide(color: cs.primary, width: 3)),
-      color: isDark ? Colors.white.withValues(alpha: 0.04) : cs.surfaceContainerLow,
+      color: isDark
+          ? Colors.white.withValues(alpha: 0.04)
+          : cs.surfaceContainerLow,
       borderRadius: const BorderRadius.horizontal(right: Radius.circular(8)),
     ),
-    listBullet: TextStyle(color: cs.primary, fontWeight: FontWeight.bold, fontSize: 15),
+    listBullet: TextStyle(
+      color: cs.primary,
+      fontWeight: FontWeight.bold,
+      fontSize: 15,
+    ),
     listIndent: 20,
     listBulletPadding: const EdgeInsets.only(right: 8),
     horizontalRuleDecoration: BoxDecoration(
-      border: Border(top: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5), width: 1)),
+      border: Border(
+        top: BorderSide(
+          color: cs.outlineVariant.withValues(alpha: 0.5),
+          width: 1,
+        ),
+      ),
     ),
     strong: TextStyle(fontWeight: FontWeight.bold, color: cs.onSurface),
     em: TextStyle(fontStyle: FontStyle.italic, color: cs.onSurface),
@@ -313,7 +376,11 @@ MarkdownStyleSheet _markdownStyle(ThemeData theme) {
       fontWeight: FontWeight.w500,
     ),
     blockSpacing: 10,
-    tableHead: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: cs.onSurface),
+    tableHead: TextStyle(
+      fontWeight: FontWeight.w700,
+      fontSize: 13,
+      color: cs.onSurface,
+    ),
     tableBody: TextStyle(fontSize: 13, color: cs.onSurface, height: 1.4),
     tableHeadAlign: TextAlign.left,
     tableBorder: TableBorder.all(
@@ -323,9 +390,7 @@ MarkdownStyleSheet _markdownStyle(ThemeData theme) {
     ),
     tableColumnWidth: const FlexColumnWidth(),
     tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-    tableCellsDecoration: BoxDecoration(
-      color: Colors.transparent,
-    ),
+    tableCellsDecoration: BoxDecoration(color: Colors.transparent),
   );
 }
 
@@ -361,7 +426,9 @@ class SafeMarkdownBody extends StatelessWidget {
                 styleSheet: sheet.copyWith(
                   tableColumnWidth: const IntrinsicColumnWidth(),
                   tableBorder: TableBorder.all(
-                    color: cs.outlineVariant.withValues(alpha: isDark ? 0.2 : 0.3),
+                    color: cs.outlineVariant.withValues(
+                      alpha: isDark ? 0.2 : 0.3,
+                    ),
                     width: 1,
                     borderRadius: BorderRadius.circular(8),
                   ),
@@ -374,7 +441,10 @@ class SafeMarkdownBody extends StatelessWidget {
                 },
                 onTapLink: (text, href, title) {
                   if (href != null) {
-                    launchUrl(Uri.parse(href), mode: LaunchMode.externalApplication);
+                    launchUrl(
+                      Uri.parse(href),
+                      mode: LaunchMode.externalApplication,
+                    );
                   }
                 },
                 selectable: false,
@@ -390,16 +460,11 @@ class SafeMarkdownBody extends StatelessWidget {
           styleSheet: sheet,
           extensionSet: md.ExtensionSet.gitHubFlavored,
           softLineBreak: true,
-          builders: {
-            'pre': codeBuilder,
-          },
+          builders: {'pre': codeBuilder},
           selectable: false,
           onTapLink: (text, href, title) {
             if (href != null) {
-              launchUrl(
-                Uri.parse(href),
-                mode: LaunchMode.externalApplication,
-              );
+              launchUrl(Uri.parse(href), mode: LaunchMode.externalApplication);
             }
           },
         ),
@@ -424,7 +489,9 @@ class SafeMarkdownBody extends StatelessWidget {
     for (var i = 0; i < lines.length - 1; i++) {
       final a = lines[i];
       final b = lines[i + 1];
-      if (a.contains('|') && b.contains('|') && RegExp(r'^\s*\|?[\s:|-\|]+\|?\s*$').hasMatch(b)) {
+      if (a.contains('|') &&
+          b.contains('|') &&
+          RegExp(r'^\s*\|?[\s:|-\|]+\|?\s*$').hasMatch(b)) {
         return true;
       }
     }
@@ -489,7 +556,9 @@ class _TableScrollBuilder extends MarkdownElementBuilder {
         margin: const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: cs.outlineVariant.withValues(alpha: isDark ? 0.15 : 0.2)),
+          border: Border.all(
+            color: cs.outlineVariant.withValues(alpha: isDark ? 0.15 : 0.2),
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: SingleChildScrollView(
@@ -531,7 +600,9 @@ class _TableScrollBuilder extends MarkdownElementBuilder {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             constraints: const BoxConstraints(minWidth: 80, maxWidth: 220),
             color: isTh
-                ? (isDark ? Colors.white.withValues(alpha: 0.06) : cs.surfaceContainerHighest.withValues(alpha: 0.7))
+                ? (isDark
+                      ? Colors.white.withValues(alpha: 0.06)
+                      : cs.surfaceContainerHighest.withValues(alpha: 0.7))
                 : null,
             child: Text(
               cellText,
@@ -550,10 +621,12 @@ class _TableScrollBuilder extends MarkdownElementBuilder {
 
     // Ensure at least one cell
     if (cells.isEmpty) {
-      cells.add(Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Text('', style: TextStyle(color: cs.onSurface, fontSize: 13)),
-      ));
+      cells.add(
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Text('', style: TextStyle(color: cs.onSurface, fontSize: 13)),
+        ),
+      );
     }
 
     return TableRow(children: cells);
@@ -610,7 +683,11 @@ class _CodeBlockWidget extends StatefulWidget {
   final String code;
   final String language;
   final ThemeData theme;
-  const _CodeBlockWidget({required this.code, required this.language, required this.theme});
+  const _CodeBlockWidget({
+    required this.code,
+    required this.language,
+    required this.theme,
+  });
 
   @override
   State<_CodeBlockWidget> createState() => _CodeBlockWidgetState();
@@ -625,7 +702,11 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     if (!mounted) return;
     setState(() => _copied = true);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Copied to clipboard'), duration: Duration(seconds: 1), behavior: SnackBarBehavior.floating),
+      const SnackBar(
+        content: Text('Copied to clipboard'),
+        duration: Duration(seconds: 1),
+        behavior: SnackBarBehavior.floating,
+      ),
     );
     Future.delayed(const Duration(seconds: 2), () {
       if (mounted) setState(() => _copied = false);
@@ -639,7 +720,9 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 8),
       decoration: BoxDecoration(
-        color: isDark ? Colors.black.withValues(alpha: 0.35) : cs.surfaceContainerHighest.withValues(alpha: 0.95),
+        color: isDark
+            ? Colors.black.withValues(alpha: 0.35)
+            : cs.surfaceContainerHighest.withValues(alpha: 0.95),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.25)),
       ),
@@ -650,25 +733,46 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: isDark ? Colors.white.withValues(alpha: 0.06) : cs.surfaceContainerLow.withValues(alpha: 0.9),
-              border: Border(bottom: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.18))),
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.06)
+                  : cs.surfaceContainerLow.withValues(alpha: 0.9),
+              border: Border(
+                bottom: BorderSide(
+                  color: cs.outlineVariant.withValues(alpha: 0.18),
+                ),
+              ),
             ),
             child: Row(
               children: [
                 if (widget.language.isNotEmpty)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
                       color: cs.primary.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
                       widget.language,
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: cs.primary, fontFamily: 'monospace'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: cs.primary,
+                        fontFamily: 'monospace',
+                      ),
                     ),
                   )
                 else
-                  Text('code', style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant, fontFamily: 'monospace')),
+                  Text(
+                    'code',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: cs.onSurfaceVariant,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
                 const Spacer(),
                 InkWell(
                   onTap: _copy,
@@ -678,9 +782,20 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(_copied ? Icons.check_rounded : Icons.copy_rounded, size: 14, color: _copied ? cs.primary : cs.onSurfaceVariant),
+                        Icon(
+                          _copied ? Icons.check_rounded : Icons.copy_rounded,
+                          size: 14,
+                          color: _copied ? cs.primary : cs.onSurfaceVariant,
+                        ),
                         const SizedBox(width: 4),
-                        Text(_copied ? 'Copied' : 'Copy', style: TextStyle(fontSize: 11, color: _copied ? cs.primary : cs.onSurfaceVariant, fontWeight: FontWeight.w500)),
+                        Text(
+                          _copied ? 'Copied' : 'Copy',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: _copied ? cs.primary : cs.onSurfaceVariant,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -697,7 +812,9 @@ class _CodeBlockWidgetState extends State<_CodeBlockWidget> {
                 fontSize: 13,
                 fontFamily: 'monospace',
                 height: 1.5,
-                color: isDark ? Colors.white.withValues(alpha: 0.92) : cs.onSurface,
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.92)
+                    : cs.onSurface,
               ),
             ),
           ),
@@ -711,14 +828,17 @@ class _PlanSection extends StatelessWidget {
   final String text;
   final bool isStreaming;
 
-  const _PlanSection({super.key, required this.text, required this.isStreaming});
+  const _PlanSection({
+    super.key,
+    required this.text,
+    required this.isStreaming,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final lines =
-        text.split('\n').where((l) => l.trim().isNotEmpty).toList();
+    final lines = text.split('\n').where((l) => l.trim().isNotEmpty).toList();
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(top: 8),
@@ -737,41 +857,50 @@ class _PlanSection extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.list_alt,
-                  size: 14, color: theme.colorScheme.primary),
+              Icon(Icons.list_alt, size: 14, color: theme.colorScheme.primary),
               const SizedBox(width: 6),
-              Text('Plan',
-                  style: theme.textTheme.labelMedium
-                      ?.copyWith(fontWeight: FontWeight.bold)),
+              Text(
+                'Plan',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
               if (isStreaming) ...[
                 const SizedBox(width: 8),
                 SizedBox(
                   width: 12,
                   height: 12,
                   child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: theme.colorScheme.primary),
+                    strokeWidth: 2,
+                    color: theme.colorScheme.primary,
+                  ),
                 ),
               ],
             ],
           ),
           const SizedBox(height: 6),
-          ...lines.map((l) => Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('• ',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.primary)),
-                    Expanded(
-                      child: Text(l.trim(),
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(height: 1.4)),
+          ...lines.map(
+            (l) => Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '• ',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.primary,
                     ),
-                  ],
-                ),
-              )),
+                  ),
+                  Expanded(
+                    child: Text(
+                      l.trim(),
+                      style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -795,32 +924,6 @@ class ToolCallGroup extends StatefulWidget {
 class _ToolCallGroupState extends State<ToolCallGroup>
     with SingleTickerProviderStateMixin {
   bool _expanded = false;
-  bool _autoExpandedForDiffs = false;
-
-  bool get _hasDiffs => widget.segments.any((s) {
-        final d = s.metadata['diffs'];
-        return d is List && d.isNotEmpty;
-      });
-
-  @override
-  void initState() {
-    super.initState();
-    // Diffs are the code changes the user asked for — show them inline
-    // like opencode instead of hiding behind two collapsed groups.
-    if (_hasDiffs) {
-      _expanded = true;
-      _autoExpandedForDiffs = true;
-    }
-  }
-
-  @override
-  void didUpdateWidget(ToolCallGroup oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!_autoExpandedForDiffs && _hasDiffs) {
-      _expanded = true;
-      _autoExpandedForDiffs = true;
-    }
-  }
 
   Map<String, int> get _counts {
     final counts = <String, int>{};
@@ -845,12 +948,12 @@ class _ToolCallGroupState extends State<ToolCallGroup>
       width: double.infinity,
       margin: const EdgeInsets.only(top: 8),
       decoration: BoxDecoration(
-        color: isDark 
+        color: isDark
             ? Colors.white.withValues(alpha: 0.02)
             : theme.colorScheme.surface.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: isDark 
+          color: isDark
               ? Colors.white.withValues(alpha: 0.05)
               : theme.colorScheme.outlineVariant.withValues(alpha: 0.3),
         ),
@@ -858,71 +961,83 @@ class _ToolCallGroupState extends State<ToolCallGroup>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(12),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: isDark 
-                          ? Colors.blue.withValues(alpha: 0.1)
-                          : theme.colorScheme.primaryContainer.withValues(alpha: 0.4),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.settings_input_component,
-                      size: 14,
-                      color: isDark ? Colors.blue.shade300 : theme.colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Executing Tools',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: counts.entries.map((e) {
-                            return Text(
-                              e.value > 1 ? '${e.key} (${e.value})' : e.key,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                                fontSize: 10,
+          Semantics(
+            button: true,
+            label: '${widget.segments.length} tool calls',
+            hint: _expanded ? 'Collapse tool activity' : 'Expand tool activity',
+            child: InkWell(
+              onTap: () => setState(() => _expanded = !_expanded),
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? Colors.blue.withValues(alpha: 0.1)
+                            : theme.colorScheme.primaryContainer.withValues(
+                                alpha: 0.4,
                               ),
-                            );
-                          }).toList(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (anyRunning)
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: theme.colorScheme.primary,
+                        shape: BoxShape.circle,
                       ),
-                    )
-                  else
+                      child: Icon(
+                        Icons.settings_input_component,
+                        size: 14,
+                        color: isDark
+                            ? Colors.blue.shade300
+                            : theme.colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Tool activity · ${widget.segments.length}',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: counts.entries.map((e) {
+                              return Text(
+                                e.value > 1 ? '${e.key} (${e.value})' : e.key,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  fontSize: 10,
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (anyRunning)
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    const SizedBox(width: 8),
                     Icon(
                       _expanded ? Icons.expand_less : Icons.expand_more,
                       size: 18,
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -956,34 +1071,6 @@ class _ToolCallGroupState extends State<ToolCallGroup>
             duration: const Duration(milliseconds: 200),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _MessageAvatar extends StatelessWidget {
-  final bool isUser;
-
-  const _MessageAvatar({required this.isUser});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      width: 28,
-      height: 28,
-      decoration: BoxDecoration(
-        color: isUser
-            ? theme.colorScheme.secondaryContainer
-            : theme.colorScheme.tertiaryContainer,
-        shape: BoxShape.circle,
-      ),
-      child: Icon(
-        isUser ? Icons.person : Icons.smart_toy,
-        size: 16,
-        color: isUser
-            ? theme.colorScheme.onSecondaryContainer
-            : theme.colorScheme.onTertiaryContainer,
       ),
     );
   }
